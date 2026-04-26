@@ -1,0 +1,55 @@
+server:
+  port: 8084
+
+spring:
+  output:
+    ansi:
+      enabled: ALWAYS
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: jdbc:mysql://localhost:3306/blog_community?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf-8
+    username: root
+    password: 1216cheng
+  data:
+    redis:
+      host: 127.0.0.1
+      port: 6379
+      password: 123456
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 8
+          min-idle: 0
+
+
+mybatis-plus:
+  global-config:
+    db-config:
+      logic-delete-field: isDeleted
+      logic-delete-value: 1
+      logic-not-delete-value: 0
+  configuration:
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+    map-underscore-to-camel-case: true
+
+sa-token:
+  token-name: Authorization
+  timeout: 2592000
+  is-concurrent: true
+  is-share: true
+  token-style: tik
+  jwt-secret-key: shiqi-kuangsan-nb666
+  is-log: false
+  token-prefix: "Bearer"
+
+spring.ai:
+  openai:
+    base-url: https://dashscope.aliyuncs.com/compatible-mode
+    api-key: REDACTED_ROTATE_YOUR_DASHSCOPE_API_KEY
+    chat:
+        options:
+          model: qwen-plus
+          temperature: 0.3
+          max-tokens: 512
+
+

@@ -1,0 +1,655 @@
+package com.blog.service.impl;
+
+import cn.dev33.satoken.stp.StpUtil;
+import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONUtil;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.blog.dto.ArticlePublishDTO;
+import com.blog.dto.PageResult;
+import com.blog.dto.Result;
+import com.blog.dto.vo.ArticleCardVO;
+import com.blog.dto.vo.ArticleDetailVO;
+import com.blog.dto.vo.ArticlePurchaseRecordVO;
+import com.blog.entity.Article;
+import com.blog.entity.Category;
+import com.blog.entity.User;
+import com.blog.mapper.ArticleMapper;
+import com.blog.mapper.ArticlePurchaseMapper;
+import com.blog.mapper.CategoryMapper;
+import com.blog.mapper.UserMapper;
+import com.blog.service.ArticleService;
+import com.blog.service.FollowService;
+import com.blog.utils.RedisCacheClient;
+import com.blog.utils.RedisIdWorker;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
+
+import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_DETAIL;
+import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_LIST;
+import static com.blog.constants.RedisKeyConstants.LOCK_ARTICLE_DETAIL;
+import static com.blog.constants.RedisKeyConstants.SET_ARTICLE_LIKED;
+import static com.blog.constants.RedisKeyConstants.SET_ARTICLE_READ_USERS;
+import static com.blog.constants.RedisKeyConstants.SET_FOLLOWING;
+
+@Service
+@RequiredArgsConstructor
+public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> implements ArticleService {
+    private static final int DEFAULT_VIP_PRICE = 666;
+
+    private final ArticleMapper articleMapper;
+    private final ArticlePurchaseMapper articlePurchaseMapper;
+    private final UserMapper userMapper;
+    private final CategoryMapper categoryMapper;
+    private final FollowService followService;
+    private final RedisIdWorker idWorker;
+    private final RedisCacheClient cache;
+    private final StringRedisTemplate redis;
+
+    /**
+     * 发布文章并失效相关缓存。
+     */
+    @Override
+    @Transactional
+    public Result<Long> publish(ArticlePublishDTO dto) {
+        Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        Article a = new Article();
+        a.setId(idWorker.nextId("article"));
+        a.setUserId(uid);
+        a.setCategoryId(dto.getCategoryId());
+        a.setTitle(StrUtil.sub(dto.getTitle().trim(), 0, 80));
+        a.setContent(dto.getContent());
+        a.setCoverUrl(StrUtil.blankToDefault(dto.getCoverUrl(), ""));
+        boolean vipVisible = "vip".equalsIgnoreCase(dto.getVisible());
+        a.setVisible(vipVisible ? "vip" : "public");
+        a.setPrice(vipVisible ? normalizeVipPrice(dto.getPrice()) : 0);
+        a.setReadCount(0);
+        a.setLikeCount(0);
+        a.setCommentCount(0);
+        a.setCreateTime(LocalDateTime.now());
+        a.setUpdateTime(LocalDateTime.now());
+        articleMapper.insert(a);
+        // invalidate detail cache if any
+        redis.delete(CACHE_ARTICLE_DETAIL + a.getId());
+        invalidateArticleListCache();
+        return Result.ok(a.getId());
+    }
+
+    /**
+     * 修改当前登录用户自己的文章并清理缓存。
+     */
+    @Override
+    @Transactional
+    public Result<Object> updateMine(Long id, ArticlePublishDTO dto) {
+        Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        if (id == null) return Result.error(400, "文章不存在");
+        Article old = articleMapper.selectById(id);
+        if (old == null || (old.getIsDeleted() != null && old.getIsDeleted() == 1)) {
+            return Result.error(404, "文章不存在");
+        }
+        if (!Objects.equals(old.getUserId(), uid)) {
+            return Result.error(403, "无权修改他人文章");
+        }
+        old.setCategoryId(dto.getCategoryId());
+        old.setTitle(StrUtil.sub(dto.getTitle().trim(), 0, 80));
+        old.setContent(dto.getContent());
+        old.setCoverUrl(StrUtil.blankToDefault(dto.getCoverUrl(), ""));
+        boolean vipVisible = "vip".equalsIgnoreCase(dto.getVisible());
+        old.setVisible(vipVisible ? "vip" : "public");
+        old.setPrice(vipVisible ? normalizeVipPrice(dto.getPrice()) : 0);
+        old.setUpdateTime(LocalDateTime.now());
+        articleMapper.updateById(old);
+        redis.delete(CACHE_ARTICLE_DETAIL + id);
+        invalidateArticleListCache();
+        return Result.ok("更新成功");
+    }
+
+    /**
+     * 删除当前登录用户自己的文章并清理缓存。
+     */
+    @Override
+    @Transactional
+    public Result<Object> deleteMine(Long id) {
+        Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        if (id == null) return Result.error(400, "文章不存在");
+        Article old = articleMapper.selectById(id);
+        if (old == null || (old.getIsDeleted() != null && old.getIsDeleted() == 1)) {
+            return Result.error(404, "文章不存在");
+        }
+        if (!Objects.equals(old.getUserId(), uid)) {
+            return Result.error(403, "无权删除他人文章");
+        }
+        lambdaUpdate()
+                .eq(Article::getId, id)
+                .eq(Article::getIsDeleted, 0)
+                .set(Article::getIsDeleted, 1)
+                .set(Article::getUpdateTime, LocalDateTime.now())
+                .update();
+        redis.delete(CACHE_ARTICLE_DETAIL + id);
+        redis.delete(SET_ARTICLE_READ_USERS + id);
+        invalidateArticleListCache();
+        return Result.ok("删除成功");
+    }
+
+    /**
+     * 查询文章详情，并根据访问者权限处理 VIP 可见性。
+     */
+    @Override
+    public Result<Object> detail(Long id) {
+        Long viewerId = viewerIdOrNull();
+        Article article = articleMapper.selectById(id);
+        if (article == null || (article.getIsDeleted() != null && article.getIsDeleted() == 1)) {
+            return Result.error(404, "文章不存在");
+        }
+        boolean readCountIncreased = increaseReadCount(id, viewerId);
+        if (readCountIncreased) {
+            // only invalidate caches when a new unique logged-in reader is recorded
+            redis.delete(CACHE_ARTICLE_DETAIL + id);
+            invalidateArticleListCache();
+        }
+        boolean viewerVip = isVipViewer(viewerId);
+        boolean isOwner = viewerId != null && Objects.equals(viewerId, article.getUserId());
+        boolean purchased = hasPurchased(viewerId, id);
+        if (isVipArticle(article) && !(viewerVip || isOwner || purchased)) {
+            Result<Object> result = detailVo(id);
+            if (result == null || result.getCode() == null || result.getCode() != 0 || !(result.getData() instanceof Map<?, ?> data)) {
+                return Result.error(403, "该文章仅VIP可见，可开通VIP或单篇购买");
+            }
+            Object articleObj = data.get("article");
+            if (articleObj instanceof ArticleDetailVO vo) {
+                vo.setContent("");
+                vo.setCanView(false);
+                vo.setVipLocked(true);
+                vo.setPurchased(false);
+                vo.setPrice(normalizeVipPrice(article.getPrice()));
+            }
+            return Result.of(0, "该文章仅VIP可见，可开通VIP或单篇购买", result.getData());
+        }
+        Result<Object> result = detailVo(id);
+        if (result != null && result.getCode() != null && result.getCode() == 0 && result.getData() instanceof Map<?, ?> data) {
+            Object articleObj = data.get("article");
+            if (articleObj instanceof ArticleDetailVO vo) {
+                vo.setCanView(true);
+                vo.setVipLocked(false);
+                vo.setPurchased(Boolean.TRUE.equals(purchased) || viewerVip || isOwner);
+                if (isVipArticle(article)) {
+                    vo.setPrice(normalizeVipPrice(article.getPrice()));
+                }
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 查询首页文章列表（缓存优先），并按当前访问者补充点赞态。
+     */
+    @Override
+    public Result<Object> list(Long categoryId, Long page, Long size) {
+        long p = page == null ? 1 : Math.max(1, page);
+        long s = size == null ? 10 : Math.max(1, Math.min(30, size));
+        Long viewerId = viewerIdOrNull();
+        String listCacheKey = CACHE_ARTICLE_LIST + (categoryId == null ? 0 : categoryId) + ":" + p + ":" + s;
+        String cached = redis.opsForValue().get(listCacheKey);
+        if (StrUtil.isNotBlank(cached)) {
+            @SuppressWarnings("unchecked")
+            Map<String, Object> data = JSONUtil.toBean(cached, Map.class);
+            enrichLikedFlagForViewer(data.get("list"), viewerId);
+            return Result.ok(data);
+        }
+
+        LambdaQueryWrapper<Article> qw = new LambdaQueryWrapper<Article>()
+                .eq(Article::getIsDeleted, 0)
+                .orderByDesc(Article::getCreateTime);
+        if (categoryId != null && categoryId > 0) {
+            qw.eq(Article::getCategoryId, categoryId);
+        }
+        IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), qw);
+        List<Article> rows = ip.getRecords();
+        List<ArticleCardVO> vos = rows.stream().map(a -> toCard(a, null)).toList();
+        enrichLikedFlagForViewer(vos, viewerId);
+
+        PageResult<ArticleCardVO> pr = new PageResult<>(p, s, ip.getTotal(), p * s < ip.getTotal(), vos);
+        Map<String, Object> data = new HashMap<>();
+        data.put("page", pr.getPage());
+        data.put("size", pr.getSize());
+        data.put("total", pr.getTotal());
+        data.put("hasMore", pr.isHasMore());
+        data.put("list", pr.getList());
+        long ttlSec = 90 + ThreadLocalRandom.current().nextInt(0, 31);
+        redis.opsForValue().set(
+                Objects.requireNonNull(listCacheKey),
+                Objects.requireNonNull(JSONUtil.toJsonStr(data)),
+                Objects.requireNonNull(Duration.ofSeconds(ttlSec))
+        );
+        return Result.ok(data);
+    }
+
+    /**
+     * 查询当前登录用户自己的文章列表。
+     */
+    @Override
+    public Result<Object> my(Long page, Long size) {
+        Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        return listByUser(uid, page, size);
+    }
+
+    /**
+     * 查询当前登录用户关注作者的文章列表。
+     */
+    @Override
+    public Result<Object> following(Long page, Long size) {
+        Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        // from redis set for speed; fall back db if empty
+        Set<String> followMembers = redis.opsForSet().members(SET_FOLLOWING + uid);
+        List<String> followIds = followMembers == null ? List.of() : followMembers.stream().toList();
+        if (followIds.isEmpty()) {
+            // fallback db
+            followIds = followService.listFollowingUserIds(uid).stream().map(String::valueOf).toList();
+            if (!followIds.isEmpty()) redis.opsForSet().add(SET_FOLLOWING + uid, Objects.requireNonNull(followIds.toArray(String[]::new)));
+        }
+
+        if (followIds.isEmpty()) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("page", Math.max(1, page == null ? 1 : page));
+            data.put("size", Math.max(1, size == null ? 10 : size));
+            data.put("total", 0);
+            data.put("hasMore", false);
+            data.put("list", List.of());
+            return Result.ok(data);
+        }
+
+        long p = page == null ? 1 : Math.max(1, page);
+        long s = size == null ? 10 : Math.max(1, Math.min(30, size));
+        boolean viewerVip = isVipViewer(uid);
+        LambdaQueryWrapper<Article> qw = new LambdaQueryWrapper<Article>()
+                .eq(Article::getIsDeleted, 0)
+                .in(Article::getUserId, followIds.stream().map(Long::valueOf).toList())
+                .orderByDesc(Article::getCreateTime);
+        if (!viewerVip) {
+            qw.and(w -> w.ne(Article::getVisible, "vip")
+                    .or().isNull(Article::getVisible));
+        }
+        IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), qw);
+        List<ArticleCardVO> vos = ip.getRecords().stream().map(a -> toCard(a, uid)).toList();
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("page", p);
+        data.put("size", s);
+        data.put("total", ip.getTotal());
+        data.put("hasMore", p * s < ip.getTotal());
+        data.put("list", vos);
+        return Result.ok(data);
+    }
+
+    /**
+     * 查询当前登录用户已购买的文章列表。
+     */
+    @Override
+    public Result<Object> purchased(Long page, Long size) {
+        Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        long p = page == null ? 1 : Math.max(1, page);
+        long s = size == null ? 10 : Math.max(1, Math.min(30, size));
+        Long total = articlePurchaseMapper.countPurchasedArticles(uid);
+        if (total == null || total <= 0) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("page", p);
+            data.put("size", s);
+            data.put("total", 0);
+            data.put("hasMore", false);
+            data.put("list", List.of());
+            return Result.ok(data);
+        }
+
+        long offset = (p - 1) * s;
+        List<ArticlePurchaseRecordVO> records = articlePurchaseMapper.pagePurchasedArticles(uid, offset, s);
+        if (records == null || records.isEmpty()) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("page", p);
+            data.put("size", s);
+            data.put("total", total);
+            data.put("hasMore", p * s < total);
+            data.put("list", List.of());
+            return Result.ok(data);
+        }
+
+        List<Long> articleIds = records.stream().map(ArticlePurchaseRecordVO::getArticleId).filter(Objects::nonNull).toList();
+        List<Article> articles = lambdaQuery()
+                .in(Article::getId, articleIds)
+                .eq(Article::getIsDeleted, 0)
+                .list();
+        Map<Long, Article> articleMap = new LinkedHashMap<>();
+        articles.forEach(a -> articleMap.put(a.getId(), a));
+
+        List<ArticleCardVO> list = records.stream().map(record -> {
+            Article article = articleMap.get(record.getArticleId());
+            if (article == null) return null;
+            ArticleCardVO vo = toCard(article, uid);
+            vo.setPurchasedAt(toMillis(record.getPurchasedAt()));
+            vo.setPaidAmount(record.getPayAmount() == null ? 0 : record.getPayAmount());
+            return vo;
+        }).filter(Objects::nonNull).toList();
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("page", p);
+        data.put("size", s);
+        data.put("total", total);
+        data.put("hasMore", p * s < total);
+        data.put("list", list);
+        return Result.ok(data);
+    }
+
+    /**
+     * 获取文章详情 VO，并补充当前访问者的点赞/关注信息。
+     */
+    public Result<Object> detailVo(Long id) {
+        Long viewerId = viewerIdOrNull();
+
+        ArticleDetailVO vo = cache.queryWithMutex(
+                CACHE_ARTICLE_DETAIL + id,
+                LOCK_ARTICLE_DETAIL + id,
+                ArticleDetailVO.class,
+                Duration.ofMinutes(20),
+                Duration.ofMinutes(2),
+                Duration.ofSeconds(10),
+                (v) -> loadDetailFromDb(id)
+        );
+
+        if (vo == null) return Result.error(404, "文章不存在");
+
+        // enrich viewer-related fields (liked/following) without caching per-user
+        if (viewerId != null) {
+            String viewer = viewerId.toString();
+            vo.setLiked(Boolean.TRUE.equals(redis.opsForSet().isMember(SET_ARTICLE_LIKED + id, Objects.requireNonNull(viewer))));
+            Long authorId = vo.getAuthorId();
+            vo.setFollowing(authorId != null && Boolean.TRUE.equals(redis.opsForSet().isMember(SET_FOLLOWING + viewerId, Objects.requireNonNull(authorId.toString()))));
+        } else {
+            vo.setLiked(false);
+            vo.setFollowing(false);
+        }
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("article", vo);
+        return Result.ok(data);
+    }
+
+    /**
+     * 从数据库加载文章详情并组装为详情 VO。
+     */
+    private ArticleDetailVO loadDetailFromDb(Long id) {
+        Article a = articleMapper.selectById(id);
+        if (a == null || a.getIsDeleted() != null && a.getIsDeleted() == 1) return null;
+
+        User author = userMapper.selectById(a.getUserId());
+        Category cat = categoryMapper.selectById(a.getCategoryId());
+
+        ArticleDetailVO vo = new ArticleDetailVO();
+        copyBase(vo, a, author, cat);
+        vo.setContent(a.getContent());
+        vo.setLiked(false);
+        vo.setFollowing(false);
+        vo.setCanView(true);
+        vo.setVipLocked(false);
+        vo.setPurchased(false);
+        return vo;
+    }
+
+    /**
+     * 将文章实体转换为卡片 VO。
+     */
+    private ArticleCardVO toCard(Article a, Long viewerId) {
+        User author = userMapper.selectById(a.getUserId());
+        Category cat = categoryMapper.selectById(a.getCategoryId());
+        ArticleCardVO vo = new ArticleCardVO();
+        copyBase(vo, a, author, cat);
+        if (viewerId != null) {
+            vo.setLiked(Boolean.TRUE.equals(redis.opsForSet().isMember(SET_ARTICLE_LIKED + a.getId(), Objects.requireNonNull(viewerId.toString()))));
+        } else {
+            vo.setLiked(false);
+        }
+        return vo;
+    }
+
+    /**
+     * 复制文章、作者、分类等基础字段到 VO。
+     */
+    private void copyBase(ArticleCardVO vo, Article a, User author, Category cat) {
+        vo.setId(a.getId());
+        vo.setTitle(a.getTitle());
+        vo.setIntro(makeIntro(a.getContent()));
+        vo.setCoverUrl(a.getCoverUrl());
+        vo.setCategoryId(a.getCategoryId());
+        vo.setCategoryName(cat == null ? "" : cat.getName());
+        vo.setAuthorId(a.getUserId());
+        vo.setAuthorName(author == null ? "未命名作者" : StrUtil.blankToDefault(author.getNickname(), "未命名作者"));
+        vo.setAuthorAvatar(author == null ? "" : StrUtil.blankToDefault(author.getAvatar(), ""));
+        vo.setPublishedAt(toMillis(a.getCreateTime()));
+        vo.setReadCount(a.getReadCount() == null ? 0 : a.getReadCount());
+        vo.setLikeCount(a.getLikeCount() == null ? 0 : a.getLikeCount());
+        vo.setVisible(StrUtil.blankToDefault(a.getVisible(), "public"));
+        vo.setPrice(isVipArticle(a) ? normalizeVipPrice(a.getPrice()) : 0);
+    }
+
+    /**
+     * 将本地时间转换为毫秒时间戳。
+     */
+    private long toMillis(LocalDateTime t) {
+        if (t == null) return 0;
+        return t.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
+    /**
+     * 从正文中提取简短导语。
+     */
+    private String makeIntro(String md) {
+        String raw = md == null ? "" : md;
+        raw = raw.replaceAll("[#>*`\\n\\r]", " ").trim();
+        raw = raw.replaceAll("\\s+", " ");
+        return StrUtil.sub(StrUtil.blankToDefault(raw, "新文章"), 0, 48);
+    }
+
+    /**
+     * 按作者分页查询文章列表。
+     */
+    private Result<Object> listByUser(Long uid, Long page, Long size) {
+        long p = page == null ? 1 : Math.max(1, page);
+        long s = size == null ? 10 : Math.max(1, Math.min(30, size));
+        IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), new LambdaQueryWrapper<Article>()
+                .eq(Article::getIsDeleted, 0)
+                .eq(Article::getUserId, uid)
+                .orderByDesc(Article::getCreateTime));
+        List<ArticleCardVO> vos = ip.getRecords().stream().map(a -> toCard(a, uid)).toList();
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("page", p);
+        data.put("size", s);
+        data.put("total", ip.getTotal());
+        data.put("hasMore", p * s < ip.getTotal());
+        data.put("list", vos);
+        return Result.ok(data);
+    }
+
+    /**
+     * 为列表项补充当前访问者的点赞状态。
+     */
+    @SuppressWarnings("unchecked")
+    private void enrichLikedFlagForViewer(Object listObj, Long viewerId) {
+        if (viewerId == null || !(listObj instanceof List<?> list)) return;
+        String viewer = viewerId.toString();
+        for (Object item : list) {
+            if (item instanceof ArticleCardVO vo) {
+                if (vo.getId() != null) {
+                    vo.setLiked(Boolean.TRUE.equals(redis.opsForSet().isMember(
+                            SET_ARTICLE_LIKED + vo.getId(),
+                            Objects.requireNonNull(viewer)
+                    )));
+                }
+                continue;
+            }
+            if (item instanceof Map<?, ?> raw) {
+                Map<String, Object> row = (Map<String, Object>) raw;
+                Long articleId = toLong(row.get("id"));
+                if (articleId != null) {
+                    row.put("liked", Boolean.TRUE.equals(redis.opsForSet().isMember(
+                            SET_ARTICLE_LIKED + articleId,
+                            Objects.requireNonNull(viewer)
+                    )));
+                } else {
+                    row.put("liked", false);
+                }
+            }
+        }
+    }
+
+    /**
+     * 安全地将对象转换为 Long。
+     */
+    private Long toLong(Object value) {
+        if (value == null) return null;
+        if (value instanceof Number n) return n.longValue();
+        try {
+            return Long.valueOf(String.valueOf(value));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    /**
+     * 失效首页文章列表缓存。
+     */
+    private void invalidateArticleListCache() {
+        Set<String> keys = redis.keys(CACHE_ARTICLE_LIST + "*");
+        if (keys != null && !keys.isEmpty()) {
+            redis.delete(keys);
+        }
+    }
+
+    /**
+     * 获取当前访问者 ID，未登录时返回 null。
+     */
+    private Long viewerIdOrNull() {
+        try {
+            if (!StpUtil.isLogin()) return null;
+            return Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 判断访问者是否为 VIP。
+     */
+    private boolean isVipViewer(Long viewerId) {
+        if (viewerId == null) return false;
+        User viewer = userMapper.selectById(viewerId);
+        return viewer != null && Boolean.TRUE.equals(viewer.getVipStatus());
+    }
+
+    /**
+     * 判断文章是否为 VIP 可见文章。
+     */
+    private boolean isVipArticle(Article article) {
+        return "vip".equalsIgnoreCase(StrUtil.blankToDefault(article.getVisible(), "public"));
+    }
+
+    /**
+     * 文章被访问时阅读数 +1（原子更新）。
+     */
+    private boolean increaseReadCount(Long articleId, Long viewerId) {
+        if (articleId == null || viewerId == null) return false;
+        String readUserKey = SET_ARTICLE_READ_USERS + articleId;
+        Long added = redis.opsForSet().add(readUserKey, viewerId.toString());
+        if (added == null || added <= 0) {
+            return false;
+        }
+        lambdaUpdate()
+                .eq(Article::getId, articleId)
+                .eq(Article::getIsDeleted, 0)
+                .setSql("read_count = IFNULL(read_count, 0) + 1")
+                .update();
+        return true;
+    }
+
+    /**
+     * 购买 VIP 文章单篇阅读权限。
+     */
+    @Override
+    @Transactional
+    public Result<Object> purchase(Long articleId) {
+        Long viewerId = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        if (articleId == null) return Result.fail("文章不存在");
+        Article article = articleMapper.selectById(articleId);
+        if (article == null || (article.getIsDeleted() != null && article.getIsDeleted() == 1)) {
+            return Result.error(404, "文章不存在");
+        }
+        if (!isVipArticle(article)) {
+            return Result.fail("普通文章无需购买");
+        }
+        if (Objects.equals(article.getUserId(), viewerId)) {
+            return Result.ok(Map.of("purchased", true, "price", 0));
+        }
+        if (isVipViewer(viewerId)) {
+            return Result.ok(Map.of("purchased", true, "price", 0));
+        }
+
+        Integer price = normalizeVipPrice(article.getPrice());
+        int affected = articlePurchaseMapper.insertIgnore(
+                idWorker.nextId("article_purchase"),
+                viewerId,
+                articleId,
+                price
+        );
+        if (affected > 0) {
+            redis.delete(CACHE_ARTICLE_DETAIL + articleId);
+        }
+        return Result.ok(Map.of("purchased", true, "price", price));
+    }
+
+    /**
+     * 判断用户是否已购买单篇 VIP 文章。
+     */
+    private boolean hasPurchased(Long viewerId, Long articleId) {
+        if (viewerId == null || articleId == null) return false;
+        Integer count = articlePurchaseMapper.countPurchased(viewerId, articleId);
+        return count != null && count > 0;
+    }
+
+    /**
+     * 归一化 VIP 文章价格（最小 1，默认 666）。
+     */
+    private int normalizeVipPrice(Integer rawPrice) {
+        if (rawPrice == null || rawPrice <= 0) return DEFAULT_VIP_PRICE;
+        return Math.max(1, rawPrice);
+    }
+
+    /**
+     * 汇总指定作者文章总点赞数。
+     */
+    @Override
+    public Integer sumLikeCountByUserId(Long userId) {
+        if (userId == null) return 0;
+        return lambdaQuery()
+                .eq(Article::getUserId, userId)
+                .eq(Article::getIsDeleted, 0)
+                .list()
+                .stream()
+                .map(Article::getLikeCount)
+                .filter(v -> v != null && v > 0)
+                .mapToInt(Integer::intValue)
+                .sum();
+    }
+}

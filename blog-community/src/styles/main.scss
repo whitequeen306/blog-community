@@ -1,0 +1,226 @@
+/*
+  设计思路（frontend-design）：
+  - 基调：暗色编辑部杂志风 + 胶片颗粒质感（非白底；避免紫色渐变）
+  - 字体：标题用 ZCOOL XiaoWei（有“报刊”气质），按钮/数字用 ZCOOL QingKe HuangYou（俏皮但不廉价），代码用 Victor Mono
+  - 配色：墨黑/纸黄为主，警示红点缀，辅以深青色，营造“暗房”氛围
+  - 记忆点：纸张边缘的细线、颗粒叠层、以及底部凸起发布键的“印章感”
+*/
+
+@use 'sass:color';
+
+@import '@fontsource/zcool-xiaowei/400.css';
+@import '@fontsource/zcool-qingke-huangyou/400.css';
+@import '@fontsource/lxgw-wenkai/index.css';
+@import '@fontsource/victor-mono/400.css';
+@import '@fontsource/victor-mono/600.css';
+
+html,
+body {
+  height: 100%;
+}
+
+:root {
+  --bg: #0c0d10;
+  --bg-2: #101219;
+  --bg-3: #151924;
+  --paper: #efe7d6;
+  --paper-2: #e2d6bf;
+  --ink: #0e1117;
+  --text: rgba(239, 231, 214, 0.86);
+  --text-dim: rgba(239, 231, 214, 0.66);
+  --text-faint: rgba(239, 231, 214, 0.45);
+  --line: rgba(239, 231, 214, 0.16);
+  --line-2: rgba(239, 231, 214, 0.1);
+  --line-3: rgba(239, 231, 214, 0.06);
+  --accent: #f04b3a; /* 警示红 */
+  --accent-2: #19b3a5; /* 深青 */
+  --gold: #f2c46d;
+  --surface-0: rgba(16, 18, 25, 0.62);
+  --surface-1: rgba(16, 18, 25, 0.78);
+  --surface-2: rgba(16, 18, 25, 0.92);
+  --surface-glass: rgba(12, 15, 22, 0.74);
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  --shadow-soft: 0 10px 24px rgba(0, 0, 0, 0.32);
+  --shadow-elevated: 0 26px 72px rgba(0, 0, 0, 0.62);
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-xl: 24px;
+  --radius-pill: 999px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --motion-fast: 180ms;
+  --motion-mid: 260ms;
+  --motion-slow: 420ms;
+  --motion-ease: cubic-bezier(0.22, 0.61, 0.36, 1);
+  --safe-bottom: max(12px, env(safe-area-inset-bottom, 0px));
+
+  --font-title: 'ZCOOL XiaoWei', serif;
+  --font-ui: 'ZCOOL QingKe HuangYou', cursive;
+  --font-body: 'LXGW WenKai', serif;
+  --font-mono: 'Victor Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono',
+    'Courier New', monospace;
+
+  color-scheme: dark;
+  --el-color-primary: #19b3a5;
+  --el-color-success: #49b981;
+  --el-color-warning: #f2c46d;
+  --el-color-danger: #f04b3a;
+  --el-color-info: #8f98a8;
+  --el-border-radius-base: 12px;
+  --el-border-radius-small: 10px;
+  --el-border-radius-round: 999px;
+}
+
+body {
+  margin: 0;
+  background: radial-gradient(1200px 700px at 12% 8%, rgba(25, 179, 165, 0.12), transparent 55%),
+    radial-gradient(900px 600px at 82% 18%, rgba(240, 75, 58, 0.1), transparent 52%),
+    linear-gradient(180deg, var(--bg), var(--bg-2));
+  color: var(--text);
+  font-family: var(--font-body);
+  letter-spacing: 0.2px;
+}
+
+/* subtle grain overlay */
+body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  background-image: url('data:image/svg+xml;utf8,\
+<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160">\
+<filter id="n">\
+  <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" stitchTiles="stitch"/>\
+  <feColorMatrix type="matrix" values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 .28 0"/>\
+</filter>\
+<rect width="160" height="160" filter="url(%23n)" opacity="0.65"/>\
+</svg>');
+  mix-blend-mode: overlay;
+  opacity: 0.22;
+}
+
+#app {
+  min-height: 100%;
+}
+
+a {
+  color: inherit;
+}
+
+/* Element Plus theme nudge */
+.el-message {
+  --el-message-bg-color: var(--surface-2);
+  --el-message-border-color: var(--line);
+  --el-message-text-color: var(--text);
+  backdrop-filter: blur(12px);
+  border-radius: var(--radius-md);
+}
+
+.el-dialog {
+  --el-dialog-bg-color: var(--surface-2);
+  --el-border-color-lighter: var(--line);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow);
+  border-radius: var(--radius-lg);
+}
+
+.el-input,
+.el-textarea,
+.el-select {
+  --el-input-bg-color: rgba(0, 0, 0, 0.24);
+  --el-input-border-color: var(--line);
+  --el-input-text-color: var(--text);
+  --el-input-placeholder-color: var(--text-faint);
+  --el-fill-color-blank: rgba(0, 0, 0, 0.22);
+}
+
+.el-button {
+  --el-button-bg-color: rgba(0, 0, 0, 0.22);
+  --el-button-border-color: var(--line);
+  --el-button-text-color: var(--text);
+  --el-button-hover-bg-color: rgba(239, 231, 214, 0.08);
+  --el-button-hover-border-color: rgba(239, 231, 214, 0.24);
+  --el-button-active-bg-color: rgba(239, 231, 214, 0.12);
+  transition: all var(--motion-fast) var(--motion-ease);
+}
+
+.el-button--primary {
+  --el-button-bg-color: rgba(25, 179, 165, 0.22);
+  --el-button-border-color: rgba(25, 179, 165, 0.5);
+  --el-button-hover-bg-color: rgba(25, 179, 165, 0.3);
+  --el-button-hover-border-color: rgba(25, 179, 165, 0.68);
+  --el-button-active-bg-color: rgba(25, 179, 165, 0.26);
+}
+
+.el-tag {
+  --el-tag-bg-color: rgba(239, 231, 214, 0.08);
+  --el-tag-border-color: var(--line);
+  --el-tag-text-color: rgba(239, 231, 214, 0.85);
+  border-radius: var(--radius-pill);
+}
+
+/* layout helpers */
+.page {
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: var(--space-5) var(--space-5) calc(96px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (max-width: 520px) {
+  .page {
+    padding: var(--space-4) var(--space-4) calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.page-title {
+  font-family: var(--font-title);
+  font-weight: 400;
+  letter-spacing: 0.6px;
+  font-size: 34px;
+  margin: 12px 0 10px;
+}
+
+.subtle {
+  color: var(--text-dim);
+}
+
+.paper-card {
+  position: relative;
+  border: 1px solid var(--line);
+  background: linear-gradient(180deg, rgba(16, 18, 25, 0.9), rgba(16, 18, 25, 0.66));
+  box-shadow: var(--shadow-soft);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+
+.paper-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(90deg, rgba(239, 231, 214, 0.08), transparent 16%, transparent 84%,
+      rgba(239, 231, 214, 0.07));
+  opacity: 0.55;
+}
+
+/* simple enter animation */
+@keyframes riseIn {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.rise-in {
+  animation: riseIn var(--motion-slow) var(--motion-ease) both;
+}

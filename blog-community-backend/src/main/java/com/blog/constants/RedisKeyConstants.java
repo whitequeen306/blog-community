@@ -1,0 +1,21 @@
+package com.blog.constants;
+
+public class RedisKeyConstants {
+    public static final String CODE_KEY = "login:code:";
+
+    public static final String CACHE_CATEGORY_LIST = "cache:category:list";
+    public static final String CACHE_ARTICLE_DETAIL = "cache:article:detail:";
+    public static final String CACHE_ARTICLE_LIST = "cache:article:list:";
+
+    public static final String LOCK_ARTICLE_DETAIL = "lock:article:detail:";
+
+    public static final String SET_ARTICLE_LIKED = "set:article:liked:"; // articleId -> set(userId)
+    public static final String SET_ARTICLE_READ_USERS = "set:article:read:users:"; // articleId -> set(userId)
+    public static final String SET_FOLLOWING = "set:following:"; // userId -> set(targetUserId)
+    public static final String ZSET_HOT_AUTHORS = "zset:hot:authors"; // member=userId, score=hot score
+
+    public static final String SECKILL_STOCK = "seckill:stock:"; // voucherId
+    public static final String SECKILL_BEGIN = "seckill:begin:"; // voucherId -> millis
+    public static final String SECKILL_END = "seckill:end:"; // voucherId -> millis
+    public static final String STREAM_SECKILL_ORDERS = "stream:seckill:orders";
+}

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "reindeer-db": {
+      "command": "node",
+      "args": [
+        "c:\\\\Users\\\\hp\\\\.cursor\\\\extensions\\\\reindeer.reindeer-db-0.2.6-universal\\\\dist\\\\mcp\\\\proxy.js"
+      ],
+      "env": {
+        "MCP_PORT": "3000"
+      }
+    }
+  }
+}
