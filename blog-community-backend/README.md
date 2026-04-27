@@ -1,6 +1,21 @@
 # blog-community-backend
 
-Blog Community 后端服务（Spring Boot 3 + MyBatis-Plus + Redis + Sa-Token + Redisson）。
+Blog Community 后端服务。
+
+## 技术栈
+
+- Java 17
+- Spring Boot 3
+- Spring MVC + Spring WebFlux（SSE 流式响应）
+- Spring Validation
+- MyBatis-Plus
+- MySQL
+- Redis（Spring Data Redis）
+- Redisson
+- Sa-Token + JWT
+- Spring AI（OpenAI 兼容模型接入）
+- Hutool
+- Lombok
 
 ## 运行方式
 

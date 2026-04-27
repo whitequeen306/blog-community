@@ -12,7 +12,7 @@
 ### 前端（Vue 3）
 
 - 根目录：`blog-community`
-- 技术栈：Vue 3 + Vite + Pinia + Vue Router + Element Plus + Axios
+- 技术栈：Vue 3 + Vite + Pinia + Vue Router + Element Plus + Axios + Sass + Marked + highlight.js
 - 关键目录：
   - `blog-community/src/views`：页面级文件（首页、详情、热门、发布、个人中心等）
   - `blog-community/src/components`：通用组件（文章卡片、登录弹窗、底部导航等）
@@ -23,7 +23,7 @@
 ### 后端（Spring Boot）
 
 - 根目录：`blog-community-backend`
-- 技术栈：Spring Boot 3 + MyBatis-Plus + MySQL + Redis + Sa-Token + Redisson
+- 技术栈：Spring Boot 3 + Spring MVC + Spring WebFlux(SSE) + Spring Validation + MyBatis-Plus + MySQL + Redis + Redisson + Sa-Token(JWT) + Spring AI + Hutool
 - 关键目录：
   - `blog-community-backend/src/main/java/com/blog/controller`：HTTP 接口入口
   - `blog-community-backend/src/main/java/com/blog/service`：业务接口与实现
