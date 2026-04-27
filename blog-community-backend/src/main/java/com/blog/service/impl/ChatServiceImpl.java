@@ -1,36 +1,55 @@
 package com.blog.service.impl;
 
 import cn.hutool.core.util.StrUtil;
-import cn.hutool.json.JSONObject;
-import cn.hutool.json.JSONUtil;
 import com.blog.service.ChatService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.http.codec.ServerSentEvent;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
-import reactor.core.scheduler.Schedulers;
 
-import java.util.ArrayList;
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
+/**
+ * 博客 AI 助手的核心业务实现：由 Spring AI 的 ChatClient 统一处理对话与工具调用。
+ * <p>
+ * 关键变化：不再在 Java 代码里手写“意图识别 -> 分流 -> 手动调用工具”。
+ * 现在改为在 {@link com.blog.config.ChatClientConfig} 里注册 {@code defaultTools(chatTools)}，
+ * 由模型在一次对话流中自动决定是否调用工具，并把结果组织成最终回答。
+ * </p>
+ * <p>
+ * <b>记忆 Advisor 参数：</b>与 {@link org.springframework.ai.chat.client.advisor.MessageChatMemoryAdvisor} 约定一致，
+ * {@code chat_memory_conversation_id} 区分会话，{@code chat_memory_response_size} 控制上下文窗口规模。
+ * </p>
+ */
 @Service
 @Slf4j
 public class ChatServiceImpl implements ChatService {
+    /**
+     * 传给 MessageChatMemoryAdvisor 的会话主键参数名（与 Spring AI 文档中的 advisor param 名称一致）。
+     */
     private static final String MEMORY_CONVERSATION_ID_KEY = "chat_memory_conversation_id";
+    /**
+     * 控制记忆窗口内保留的回复条数等相关行为（具体语义以当前 Spring AI 版本 Advisor 实现为准）。
+     */
     private static final String MEMORY_RESPONSE_SIZE_KEY = "chat_memory_response_size";
 
     private final ChatClient chatClient;
-    private final ChatTools chatTools;
 
-    public ChatServiceImpl(ChatClient blogChatClient, ChatTools chatTools) {
+    public ChatServiceImpl(ChatClient blogChatClient) {
         this.chatClient = blogChatClient;
-        this.chatTools = chatTools;
     }
 
+    /**
+     * 对外暴露的 SSE 聊天流入口。
+     * <p>
+     * 直接走 Spring AI 的流式调用链，由模型按需自动调用已注册的 tools。
+     * </p>
+     *
+     * @param sessionId   已由 Controller 拼好的会话 ID（含用户前缀），会原样传给 Advisor 作记忆键
+     * @param userMessage 用户输入；空串会立即返回一条 {@code error} 事件
+     * @return SSE 流：正常时为多个 {@code chunk} + 末尾 {@code done}；异常时经 {@link #chatErrorFlux} 转为 {@code error}
+     */
     @Override
     public Flux<ServerSentEvent<String>> stream(String sessionId, String userMessage) {
         String sid = StrUtil.blankToDefault(sessionId, "guest-default");
@@ -40,169 +59,36 @@ public class ChatServiceImpl implements ChatService {
         }
 
         log.info("[chat] sid={}, q={}", sid, question);
-        return Mono.fromCallable(() -> detectIntent(question))
-                .subscribeOn(Schedulers.boundedElastic())
-                .flatMapMany(intent -> routeByIntent(sid, question, intent))
+        return chatClient.prompt()
+                .system("""
+                        你是暗房博客社区智能助手。
+                        回答规则：
+                        1) 使用中文，回答简洁，优先给结论；
+                        2) 涉及“最新文章、热门作者、最热文章、阅读量最高、按分类推荐、产品介绍”等实时信息时，
+                           必须优先调用已提供的工具获取数据，不要凭空编造；
+                        3) 工具结果为空时明确说明“暂无相关数据”；
+                        4) 若用户要求数量，尽量按用户数量回答；未明确数量时给出 1~3 条核心结果。
+                        """)
+                .user(Objects.requireNonNull(question))
+                .advisors(advisor -> advisor
+                        .param(MEMORY_CONVERSATION_ID_KEY, Objects.requireNonNull(sid))
+                        .param(MEMORY_RESPONSE_SIZE_KEY, 24))
+                .stream()
+                .content()
+                .map(chunk -> event("chunk", chunk))
+                .concatWith(Flux.just(event("done", "[DONE]")))
                 .doOnComplete(() -> log.info("[chat] sid={}, done", sid))
                 .doOnError(ex -> log.warn("[chat] sid={}, failed: {}", sid, ex.getMessage()))
                 .onErrorResume(ChatServiceImpl::chatErrorFlux);
     }
 
-    private Flux<ServerSentEvent<String>> routeByIntent(String sid, String question, Intent intent) {
-        if (intent.intent == IntentType.CHAT) {
-            return streamNormalChat(sid, question);
-        }
-        return Mono.fromCallable(() -> invokeTool(intent))
-                .subscribeOn(Schedulers.boundedElastic())
-                .flatMapMany(toolData -> streamToolAnswer(sid, question, intent, toolData));
-    }
-
-    private Flux<ServerSentEvent<String>> streamNormalChat(String sid, String question) {
-        return chatClient.prompt()
-                .user(Objects.requireNonNull(question))
-                .advisors(advisor -> advisor
-                        .param(MEMORY_CONVERSATION_ID_KEY, Objects.requireNonNull(sid))
-                        .param(MEMORY_RESPONSE_SIZE_KEY, 24))
-                .stream()
-                .content()
-                .map(chunk -> event("chunk", chunk))
-                .concatWith(Flux.just(event("done", "[DONE]")));
-    }
-
-    private Flux<ServerSentEvent<String>> streamToolAnswer(String sid, String question, Intent intent, Object toolData) {
-        String toolDataJson = JSONUtil.toJsonStr(Map.of(
-                "intent", intent.intent.name().toLowerCase(),
-                "limit", intent.limit,
-                "topic", intent.topic,
-                "data", toolData
-        ));
-        return chatClient.prompt()
-                .system("""
-                        你是暗房博客社区智能助手。
-                        现在系统已经拿到了实时查询结果，请严格基于这些结果回答，不要编造。
-                        规则：
-                        1) 如果是文章类结果，只输出标题或标题列表；
-                        2) 用户未明确数量时，默认返回1条；
-                        3) 回答简洁，中文，先给结果再补充一句说明；
-                        4) 若结果为空，明确说“暂无相关数据”。
-                        实时结果(JSON)：
-                        """ + toolDataJson)
-                .user("用户问题：" + question)
-                .advisors(advisor -> advisor
-                        .param(MEMORY_CONVERSATION_ID_KEY, Objects.requireNonNull(sid))
-                        .param(MEMORY_RESPONSE_SIZE_KEY, 24))
-                .stream()
-                .content()
-                .map(chunk -> event("chunk", chunk))
-                .concatWith(Flux.just(event("done", "[DONE]")));
-    }
-
-    private Intent detectIntent(String question) {
-        String result = chatClient.prompt()
-                .system("""
-                        你是一个“意图分类器”，只输出JSON，不要输出任何额外文字。
-                        你必须从用户问题中提炼意图，返回格式：
-                        {"intent":"chat|latest_articles|hot_authors|top_liked_article|top_liked_articles|top_read_articles|product_intro|recommend_by_category","limit":1,"topic":""}
-                        规则：
-                        1) 默认 limit=1；
-                        2) 识别“一个/一篇/一个博主/当前最火”等为1；
-                        3) 识别“三个/3篇/前5”等具体数量；
-                        4) 最新文章 -> latest_articles；
-                        5) 热门/最火博主作者 -> hot_authors（按点赞）；
-                        6) 热门/最火文章（未提阅读量）-> top_liked_article 或 top_liked_articles（按点赞）；
-                        7) 明确提及阅读量/阅读最多 -> top_read_articles；
-                        8) 出现“推荐几篇 + 学习方向/类型/主题”-> recommend_by_category，并抽取 topic；
-                        9) recommend_by_category 若未给数量，默认 limit=3；
-                        10) 产品介绍/这个项目是干嘛 -> product_intro；
-                        11) 其它都归类为 chat。
-                        """)
-                .user(Objects.requireNonNull(question))
-                .call()
-                .content();
-        JSONObject json = JSONUtil.parseObj(StrUtil.blankToDefault(result, "{\"intent\":\"chat\",\"limit\":1}"));
-        String intentRaw = StrUtil.blankToDefault(json.getStr("intent"), "chat").trim().toLowerCase();
-        String topic = StrUtil.blankToDefault(json.getStr("topic"), "").trim();
-        int defaultLimit = "recommend_by_category".equals(intentRaw) ? 3 : 1;
-        int limit = Math.max(1, json.getInt("limit", defaultLimit));
-        if ("recommend_by_category".equals(intentRaw) && topic.isBlank()) {
-            topic = fallbackTopic(question);
-        }
-        IntentType intentType = switch (intentRaw) {
-            case "latest_articles" -> IntentType.LATEST_ARTICLES;
-            case "hot_authors" -> IntentType.HOT_AUTHORS;
-            case "top_liked_article" -> IntentType.TOP_LIKED_ARTICLE;
-            case "top_liked_articles" -> IntentType.TOP_LIKED_ARTICLES;
-            case "top_read_articles" -> IntentType.TOP_READ_ARTICLES;
-            case "product_intro" -> IntentType.PRODUCT_INTRO;
-            case "recommend_by_category" -> IntentType.RECOMMEND_BY_CATEGORY;
-            default -> IntentType.CHAT;
-        };
-        return new Intent(intentType, limit, topic);
-    }
-
-    private Object invokeTool(Intent intent) {
-        return switch (intent.intent) {
-            case LATEST_ARTICLES -> sliceTitles(chatTools.latestArticles(), intent.limit);
-            case HOT_AUTHORS -> sliceListInMap(chatTools.hotAuthors(), intent.limit, "list");
-            case TOP_LIKED_ARTICLE -> chatTools.topLikedArticle();
-            case TOP_LIKED_ARTICLES -> sliceStringList(chatTools.topLikedArticles(), intent.limit);
-            case TOP_READ_ARTICLES -> sliceStringList(chatTools.topReadArticles(), intent.limit);
-            case PRODUCT_INTRO -> chatTools.productIntro();
-            case RECOMMEND_BY_CATEGORY -> chatTools.recommendByCategory(intent.topic, intent.limit);
-            case CHAT -> Map.of();
-        };
-    }
-
-    private static Map<String, Object> sliceTitles(Map<String, Object> map, int limit) {
-        Object titles = map.get("titles");
-        if (!(titles instanceof List<?> rows)) {
-            return map;
-        }
-        List<String> out = rows.stream().map(String::valueOf).filter(v -> !v.isBlank()).limit(limit).toList();
-        return Map.of("titles", out);
-    }
-
-    private static Map<String, Object> sliceListInMap(Map<String, Object> map, int limit, String key) {
-        Object data = map.get(key);
-        if (!(data instanceof List<?> rows)) {
-            return map;
-        }
-        List<Object> out = new ArrayList<>(rows.stream().limit(limit).toList());
-        return Map.of(key, out);
-    }
-
-    private static List<String> sliceStringList(List<String> list, int limit) {
-        return list.stream().filter(v -> !v.isBlank()).limit(limit).toList();
-    }
-
-    private static String fallbackTopic(String question) {
-        String q = StrUtil.blankToDefault(question, "").trim();
-        q = q.replace("我想学习", "")
-                .replace("想学习", "")
-                .replace("给我推荐", "")
-                .replace("推荐", "")
-                .replace("几篇文章", "")
-                .replace("几篇", "")
-                .replace("文章", "")
-                .replace("方面", "")
-                .replace("相关", "")
-                .trim();
-        return q;
-    }
-
-    private record Intent(IntentType intent, int limit, String topic) {}
-
-    private enum IntentType {
-        CHAT,
-        LATEST_ARTICLES,
-        HOT_AUTHORS,
-        TOP_LIKED_ARTICLE,
-        TOP_LIKED_ARTICLES,
-        TOP_READ_ARTICLES,
-        PRODUCT_INTRO,
-        RECOMMEND_BY_CATEGORY
-    }
-
+    /**
+     * 将底层异常（含 Spring AI 与模型交互失败）转换为用户可见的一条 SSE {@code error} 事件，
+     * 避免异常直接打断连接却不给前端提示。对部分已知文案做特殊友好提示。
+     *
+     * @param ex Reactor 或 ChatClient 链路上抛出的异常
+     * @return 仅含一条或一条错误事件的 Flux
+     */
     private static Flux<ServerSentEvent<String>> chatErrorFlux(Throwable ex) {
         String message = String.valueOf(ex.getMessage());
         if (message.contains("toolInput cannot be null or empty")
@@ -212,6 +98,13 @@ public class ChatServiceImpl implements ChatService {
         return Flux.just(event("error", "AI服务暂不可用，请稍后重试"));
     }
 
+    /**
+     * 构造一条 SSE 事件：设置事件名（前端可用 {@code event:} 区分）与字符串正文。
+     *
+     * @param name SSE 事件类型，如 chunk / done / error
+     * @param data 负载字符串，允许为空串
+     * @return Spring 封装的 {@link ServerSentEvent}
+     */
     private static ServerSentEvent<String> event(String name, String data) {
         return ServerSentEvent.<String>builder()
                 .event(Objects.requireNonNull(name))
