@@ -23,7 +23,7 @@
 ### 后端（Spring Boot）
 
 - 根目录：`blog-community-backend`
-- 技术栈：Spring Boot 3 + Spring MVC + Spring WebFlux(SSE) + Spring Validation + MyBatis-Plus + MySQL + Redis + Redisson + Sa-Token(JWT) + Spring AI + Hutool
+- 技术栈：Spring Boot 3 + MyBatis-Plus + MySQL + Redis + Redisson + Sa-Token(JWT) + Spring AI + Hutool
 - 关键目录：
   - `blog-community-backend/src/main/java/com/blog/controller`：HTTP 接口入口
   - `blog-community-backend/src/main/java/com/blog/service`：业务接口与实现

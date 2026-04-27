@@ -6,8 +6,6 @@ Blog Community 后端服务。
 
 - Java 17
 - Spring Boot 3
-- Spring MVC + Spring WebFlux（SSE 流式响应）
-- Spring Validation
 - MyBatis-Plus
 - MySQL
 - Redis（Spring Data Redis）
