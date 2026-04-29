@@ -1,14 +1,15 @@
 <script setup>
 import { computed, onMounted, reactive } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import api, { shouldSilenceError } from '@/api'
-import ArticleCard from '@/components/ArticleCard.vue'
+import AuthorRankItem from '@/components/AuthorRankItem.vue'
 
 /**
  * 关注页（需登录）
- * - 调用 /api/article/following 获取关注作者的文章
- * - 单列瀑布流，下拉加载更多
+ * - 调用 /api/follow/list 获取关注作者列表
+ * - 展示作者基础信息 + 代表作（最热门文章）
  */
 
 const state = reactive({
@@ -22,6 +23,7 @@ const state = reactive({
 })
 
 const hasItems = computed(() => state.list.length > 0)
+const router = useRouter()
 
 async function fetchList({ reset = false } = {}) {
   if (state.loading) return
@@ -30,7 +32,7 @@ async function fetchList({ reset = false } = {}) {
   state.errorText = ''
   try {
     const page = reset ? 1 : state.page
-    const { data } = await api.get('/article/following', {
+    const { data } = await api.get('/follow/list', {
       params: { page, size: state.size },
     })
     if (data.code !== 0) throw new Error(data.message || '加载失败')
@@ -57,6 +59,24 @@ function onScroll(e) {
   if (nearBottom) fetchList()
 }
 
+function openTopArticle(author) {
+  if (!author?.topArticleId) return
+  router.push(`/article/${author.topArticleId}`)
+}
+
+async function toggleFollow(author) {
+  if (!author?.userId) return
+  try {
+    const { data } = await api.post('/follow/toggle', { targetUserId: author.userId })
+    if (data.code !== 0) throw new Error(data.message || '操作失败')
+    state.list = state.list.filter((item) => item.userId !== author.userId)
+    ElMessage.success('已取消关注')
+  } catch (e) {
+    if (shouldSilenceError(e)) return
+    ElMessage.error(e?.message || '操作失败')
+  }
+}
+
 onMounted(() => fetchList({ reset: true }))
 </script>
 
@@ -64,22 +84,33 @@ onMounted(() => fetchList({ reset: true }))
   <div class="page following" @scroll.passive="onScroll">
     <header class="hero">
       <div class="kicker">FOLLOWING</div>
-      <h1 class="page-title">你关注的更新</h1>
-      <p class="subtle">这里汇集你关注作者的最新文章。</p>
+      <h1 class="page-title">你关注的作者</h1>
+      <p class="subtle">关注列表优先缓存读取，并展示每位作者的代表作。</p>
       <div class="hero-meta">
-        <span>当前已加载 {{ state.list.length }} 篇</span>
+        <span>当前已加载 {{ state.list.length }} 位</span>
         <span>每页 {{ state.size }} 条</span>
       </div>
     </header>
 
     <main v-if="hasItems" class="list">
-      <ArticleCard v-for="a in state.list" :key="a.id" :article="a" :twoColumn="false" />
+      <section v-for="(a, idx) in state.list" :key="a.userId" class="author-card paper-card rise-in">
+        <AuthorRankItem :author="a" :rank="idx + 1 + (state.page - 2) * state.size" @follow="toggleFollow" />
+        <button
+          v-if="a.topArticleId"
+          class="top-article"
+          type="button"
+          @click="openTopArticle(a)"
+        >
+          代表作：{{ a.topArticleTitle || '点击查看文章' }}
+        </button>
+        <p v-else class="top-article muted">该作者暂未发布文章</p>
+      </section>
     </main>
 
     <section v-else-if="state.loaded && !state.loading" class="empty paper-card rise-in">
-      <h3>暂时还没有关注动态</h3>
+      <h3>暂时还没有关注作者</h3>
       <p v-if="state.errorText">{{ state.errorText }}</p>
-      <p v-else>去热门页关注几个作者，这里就会滚动更新。</p>
+      <p v-else>去热门页关注几个作者，这里就会出现列表。</p>
     </section>
 
     <div class="footer">
@@ -135,6 +166,29 @@ onMounted(() => fetchList({ reset: true }))
   display: grid;
   grid-template-columns: 1fr;
   gap: 12px;
+}
+
+.author-card {
+  padding: 10px;
+}
+
+.top-article {
+  margin-top: 10px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--line);
+  background: rgba(239, 231, 214, 0.06);
+  color: var(--text-main);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  letter-spacing: 0.4px;
+}
+
+.top-article.muted {
+  cursor: default;
+  color: var(--text-dim);
 }
 
 .empty {

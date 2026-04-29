@@ -11,8 +11,10 @@ import com.blog.dto.LoginDTO;
 import com.blog.dto.Result;
 import com.blog.dto.UserUpdateDTO;
 import com.blog.dto.VipUpgradeDTO;
+import com.blog.dto.vo.FollowUserVO;
 import com.blog.dto.vo.VipCouponOptionVO;
 import com.blog.dto.vo.UserVO;
+import com.blog.entity.Follow;
 import com.blog.entity.SeckillVoucher;
 import com.blog.entity.User;
 import com.blog.mapper.ArticleMapper;
@@ -30,10 +32,12 @@ import com.blog.mapper.UserMapper;
 import java.time.LocalDateTime;
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import static com.blog.constants.RedisKeyConstants.CODE_KEY;
@@ -42,6 +46,7 @@ import static com.blog.constants.RedisKeyConstants.CODE_KEY;
 @Service
 public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements IUserService  {
     private static final BigDecimal VIP_PRICE = new BigDecimal("888.00");
+    private static final String CACHE_HOT_AUTHORS = "cache:hot:authors:";
 
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
@@ -210,6 +215,35 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
     }
 
     /**
+     * 查询指定用户公开主页信息（含是否已关注）。
+     */
+    @Override
+    public Result<Object> profile(Long userId) {
+        if (userId == null || userId <= 0) return Result.error(400, "参数错误");
+        User user = getById(userId);
+        if (user == null || (user.getIsDeleted() != null && user.getIsDeleted() == 1)) {
+            return Result.error(404, "用户不存在");
+        }
+        Long viewerId = null;
+        try {
+            if (StpUtil.isLogin()) viewerId = StpUtil.getLoginIdAsLong();
+        } catch (Exception ignored) {
+        }
+        boolean isFollowing = false;
+        if (viewerId != null && !viewerId.equals(userId)) {
+            isFollowing = followMapper.selectCount(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<com.blog.entity.Follow>()
+                    .eq(com.blog.entity.Follow::getUserId, viewerId)
+                    .eq(com.blog.entity.Follow::getFollowUserId, userId)
+                    .eq(com.blog.entity.Follow::getIsDeleted, 0)) > 0;
+        }
+        Map<String, Object> data = new HashMap<>();
+        data.put("user", toUserVO(user));
+        data.put("isFollowing", isFollowing);
+        data.put("isSelf", viewerId != null && viewerId.equals(userId));
+        return Result.ok(data);
+    }
+
+    /**
      * 更新当前用户资料并回传最新信息。
      */
     @Override
@@ -223,6 +257,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         if (dto.getIntro() != null) user.setIntro(StrUtil.sub(dto.getIntro(), 0, 80));
         user.setUpdateTime(LocalDateTime.now());
         updateById(user);
+        invalidateHotAuthorsCache();
 
         Map<String, Object> data = new HashMap<>();
         data.put("user", toUserVO(user));
@@ -296,6 +331,16 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         return Result.ok(data);
     }
 
+    @Override
+    public Result<Object> followingList(Long userId, Long page, Long size) {
+        return relationList(userId, page, size, true);
+    }
+
+    @Override
+    public Result<Object> fansList(Long userId, Long page, Long size) {
+        return relationList(userId, page, size, false);
+    }
+
     /**
      * 将数据库用户对象转换为前端使用的视图对象。
      */
@@ -355,6 +400,85 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
 
     private BigDecimal safeMoney(BigDecimal value) {
         return value == null ? BigDecimal.ZERO : value;
+    }
+
+    private Result<Object> relationList(Long userId, Long page, Long size, boolean followingMode) {
+        if (userId == null || userId <= 0) return Result.error(400, "参数错误");
+        User user = getById(userId);
+        if (user == null || (user.getIsDeleted() != null && user.getIsDeleted() == 1)) {
+            return Result.error(404, "用户不存在");
+        }
+
+        long p = page == null ? 1 : Math.max(1, page);
+        long s = size == null ? 20 : Math.max(1, Math.min(50, size));
+        Long viewerId = null;
+        try {
+            if (StpUtil.isLogin()) viewerId = StpUtil.getLoginIdAsLong();
+        } catch (Exception ignored) {
+        }
+
+        List<Follow> all = followMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Follow>()
+                .eq(followingMode ? Follow::getUserId : Follow::getFollowUserId, userId)
+                .eq(Follow::getIsDeleted, 0)
+                .orderByDesc(Follow::getCreateTime));
+        int total = all.size();
+        int start = (int) ((p - 1) * s);
+        int end = Math.min(total, start + (int) s);
+        if (start >= total) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("page", p);
+            data.put("size", s);
+            data.put("total", total);
+            data.put("hasMore", false);
+            data.put("list", List.of());
+            return Result.ok(data);
+        }
+
+        List<Long> ids = all.subList(start, end).stream()
+                .map(f -> followingMode ? f.getFollowUserId() : f.getUserId())
+                .filter(Objects::nonNull)
+                .toList();
+        Map<Long, User> map = new HashMap<>();
+        listByIds(ids).forEach(u -> map.put(u.getId(), u));
+
+        List<Long> viewerFollowing = Collections.emptyList();
+        if (viewerId != null) {
+            viewerFollowing = followMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Follow>()
+                            .eq(Follow::getUserId, viewerId)
+                            .eq(Follow::getIsDeleted, 0))
+                    .stream().map(Follow::getFollowUserId).filter(Objects::nonNull).toList();
+        }
+        final Long finalViewerId = viewerId;
+        final List<Long> finalViewerFollowing = viewerFollowing;
+        List<FollowUserVO> list = ids.stream().map(map::get).filter(Objects::nonNull).map(u -> {
+            FollowUserVO vo = new FollowUserVO();
+            vo.setUserId(u.getId());
+            vo.setNickname(u.getNickname());
+            vo.setAvatar(u.getAvatar());
+            vo.setIntro(StrUtil.blankToDefault(u.getIntro(), ""));
+            vo.setVipStatus(Boolean.TRUE.equals(u.getVipStatus()));
+            boolean isSelf = finalViewerId != null && Objects.equals(finalViewerId, u.getId());
+            vo.setFollowing(!isSelf && finalViewerFollowing.contains(u.getId()));
+            return vo;
+        }).toList();
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("page", p);
+        data.put("size", s);
+        data.put("total", total);
+        data.put("hasMore", p * s < total);
+        data.put("list", list);
+        return Result.ok(data);
+    }
+
+    /**
+     * 失效热门作者榜缓存（作者昵称/头像/简介/VIP变更后触发）。
+     */
+    private void invalidateHotAuthorsCache() {
+        Set<String> keys = stringRedisTemplate.keys(CACHE_HOT_AUTHORS + "*");
+        if (keys != null && !keys.isEmpty()) {
+            stringRedisTemplate.delete(keys);
+        }
     }
 
 }

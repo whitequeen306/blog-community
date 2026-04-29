@@ -9,12 +9,12 @@ spring:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://localhost:3306/blog_community?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf-8
     username: root
-    password: 1216cheng
+    password: ${MYSQL_PASSWORD}
   data:
     redis:
       host: 127.0.0.1
       port: 6379
-      password: 123456
+      password: ${REDIS_PASSWORD}
       lettuce:
         pool:
           max-active: 8
@@ -38,14 +38,14 @@ sa-token:
   is-concurrent: true
   is-share: true
   token-style: tik
-  jwt-secret-key: shiqi-kuangsan-nb666
+  jwt-secret-key: ${JWT_SECRET_KEY}
   is-log: false
   token-prefix: "Bearer"
 
 spring.ai:
   openai:
     base-url: https://dashscope.aliyuncs.com/compatible-mode
-    api-key: REDACTED_ROTATE_YOUR_DASHSCOPE_API_KEY
+    api-key: ${AI_API_KEY}
     chat:
         options:
           model: qwen-plus

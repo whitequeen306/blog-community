@@ -45,7 +45,7 @@ import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_LIST;
 import static com.blog.constants.RedisKeyConstants.LOCK_ARTICLE_DETAIL;
 import static com.blog.constants.RedisKeyConstants.SET_ARTICLE_LIKED;
 import static com.blog.constants.RedisKeyConstants.SET_ARTICLE_READ_USERS;
-import static com.blog.constants.RedisKeyConstants.SET_FOLLOWING;
+import static com.blog.constants.RedisKeyConstants.ZSET_FOLLOWING;
 
 @Service
 @RequiredArgsConstructor
@@ -248,19 +248,47 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
         return listByUser(uid, page, size);
     }
 
+    @Override
+    public Result<Object> byUser(Long userId, Long page, Long size) {
+        if (userId == null || userId <= 0) return Result.error(400, "参数错误");
+        long p = page == null ? 1 : Math.max(1, page);
+        long s = size == null ? 10 : Math.max(1, Math.min(30, size));
+        Long viewerId = viewerIdOrNull();
+        boolean viewerVip = isVipViewer(viewerId);
+
+        LambdaQueryWrapper<Article> qw = new LambdaQueryWrapper<Article>()
+                .eq(Article::getIsDeleted, 0)
+                .eq(Article::getUserId, userId)
+                .orderByDesc(Article::getCreateTime);
+        boolean isSelf = viewerId != null && Objects.equals(viewerId, userId);
+        if (!(viewerVip || isSelf)) {
+            qw.and(w -> w.ne(Article::getVisible, "vip")
+                    .or().isNull(Article::getVisible));
+        }
+        IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), qw);
+        List<ArticleCardVO> vos = ip.getRecords().stream().map(a -> toCard(a, viewerId)).toList();
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("page", p);
+        data.put("size", s);
+        data.put("total", ip.getTotal());
+        data.put("hasMore", p * s < ip.getTotal());
+        data.put("list", vos);
+        return Result.ok(data);
+    }
+
     /**
      * 查询当前登录用户关注作者的文章列表。
      */
     @Override
     public Result<Object> following(Long page, Long size) {
         Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
-        // from redis set for speed; fall back db if empty
-        Set<String> followMembers = redis.opsForSet().members(SET_FOLLOWING + uid);
+        // from redis zset for speed; fall back db if empty
+        Set<String> followMembers = redis.opsForZSet().reverseRange(ZSET_FOLLOWING + uid, 0, -1);
         List<String> followIds = followMembers == null ? List.of() : followMembers.stream().toList();
         if (followIds.isEmpty()) {
             // fallback db
             followIds = followService.listFollowingUserIds(uid).stream().map(String::valueOf).toList();
-            if (!followIds.isEmpty()) redis.opsForSet().add(SET_FOLLOWING + uid, Objects.requireNonNull(followIds.toArray(String[]::new)));
         }
 
         if (followIds.isEmpty()) {
@@ -376,7 +404,7 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
             String viewer = viewerId.toString();
             vo.setLiked(Boolean.TRUE.equals(redis.opsForSet().isMember(SET_ARTICLE_LIKED + id, Objects.requireNonNull(viewer))));
             Long authorId = vo.getAuthorId();
-            vo.setFollowing(authorId != null && Boolean.TRUE.equals(redis.opsForSet().isMember(SET_FOLLOWING + viewerId, Objects.requireNonNull(authorId.toString()))));
+            vo.setFollowing(authorId != null && redis.opsForZSet().score(ZSET_FOLLOWING + viewerId, Objects.requireNonNull(authorId.toString())) != null);
         } else {
             vo.setLiked(false);
             vo.setFollowing(false);

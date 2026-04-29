@@ -245,6 +245,11 @@ async function toggleFollow() {
   }
 }
 
+function openAuthorProfile() {
+  if (!state.article?.authorId) return
+  router.push(`/user/${state.article.authorId}`)
+}
+
 onMounted(load)
 watch(
   () => route.params.id,
@@ -275,7 +280,7 @@ watch(
           <span v-if="state.article.visible === 'vip' && Number(state.article.price) > 0" class="vip-price">¥{{ state.article.price }}</span>
         </div>
         <div class="meta">
-          <div class="author">
+          <div class="author clickable-author" @click="openAuthorProfile">
             <img v-if="authorImgOk" class="av" :src="state.article.authorAvatar" alt="" @error="authorImgOk=false" />
             <div v-else class="av fallback" aria-hidden="true">A</div>
             <span class="name">{{ state.article.authorName }}</span>
@@ -424,6 +429,10 @@ watch(
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.clickable-author {
+  cursor: pointer;
 }
 
 .av {

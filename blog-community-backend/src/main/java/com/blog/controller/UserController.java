@@ -59,6 +59,14 @@ public class UserController {
     }
 
     /**
+     * 获取指定用户公开主页资料。
+     */
+    @GetMapping("/profile/{id}")
+    public Result<Object> profile(@PathVariable Long id) {
+        return userService.profile(id);
+    }
+
+    /**
      * 更新当前登录用户资料（昵称、头像、简介）。
      */
     @PutMapping("/info")
@@ -80,5 +88,25 @@ public class UserController {
     @PostMapping("/vip/upgrade")
     public Result<Object> upgradeVip(@RequestBody(required = false) VipUpgradeDTO dto) {
         return userService.upgradeVip(dto == null ? new VipUpgradeDTO() : dto);
+    }
+
+    /**
+     * 查询指定用户关注列表。
+     */
+    @GetMapping("/{id}/following")
+    public Result<Object> followingList(@PathVariable Long id,
+                                        @RequestParam(required = false, defaultValue = "1") Long page,
+                                        @RequestParam(required = false, defaultValue = "20") Long size) {
+        return userService.followingList(id, page, size);
+    }
+
+    /**
+     * 查询指定用户粉丝列表。
+     */
+    @GetMapping("/{id}/fans")
+    public Result<Object> fansList(@PathVariable Long id,
+                                   @RequestParam(required = false, defaultValue = "1") Long page,
+                                   @RequestParam(required = false, defaultValue = "20") Long size) {
+        return userService.fansList(id, page, size);
     }
 }

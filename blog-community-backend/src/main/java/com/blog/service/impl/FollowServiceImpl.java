@@ -1,11 +1,12 @@
 package com.blog.service.impl;
 
 import cn.dev33.satoken.stp.StpUtil;
-import cn.hutool.core.util.RandomUtil;
 import com.blog.mapper.FollowMapper;
+import com.blog.mapper.ArticleMapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.blog.dto.Result;
-import com.blog.dto.vo.HotAuthorVO;
+import com.blog.dto.vo.FollowAuthorVO;
+import com.blog.entity.Article;
 import com.blog.entity.Follow;
 import com.blog.entity.User;
 import com.blog.service.FollowService;
@@ -17,18 +18,24 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_LIST;
-import static com.blog.constants.RedisKeyConstants.SET_FOLLOWING;
+import static com.blog.constants.RedisKeyConstants.ZSET_FOLLOWING;
 
 @Service
 @RequiredArgsConstructor
 public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> implements FollowService {
+    private static final String CACHE_HOT_AUTHORS = "cache:hot:authors:";
+    private static final long DELAY_DELETE_MS = 300;
     private final IUserService userService;
+    private final ArticleMapper articleMapper;
     private final RedisIdWorker idWorker;
     private final StringRedisTemplate redis;
 
@@ -42,14 +49,13 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
         Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
         if (targetUserId == null || targetUserId <= 0) return Result.error(400, "参数错误");
         if (uid.equals(targetUserId)) return Result.error(400, "不能关注自己");
-        String targetMember = targetUserId.toString();
+        invalidateFollowingSetCache(uid);
 
         // 先尝试取消关注（只操作当前有效记录），命中则直接返回取消
         boolean cancelled = baseMapper.logicalDelete(uid, targetUserId) > 0;
         boolean following;
         if (cancelled) {
             following = false;
-            redis.opsForSet().remove(SET_FOLLOWING + uid, targetMember);
         } else {
             // 否则执行关注：优先恢复历史记录（含已逻辑删除），恢复不到再插入
             boolean revived = baseMapper.revive(uid, targetUserId) > 0;
@@ -63,9 +69,11 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
                 save(f);
             }
             following = true;
-            redis.opsForSet().add(SET_FOLLOWING + uid, targetMember);
         }
+        invalidateFollowingSetCache(uid);
+        delayedInvalidateFollowingSetCache(uid);
         invalidateArticleListCache();
+        invalidateHotAuthorsCache();
 
         Map<String, Object> data = new HashMap<>();
         data.put("following", following);
@@ -80,28 +88,42 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
         Long uid = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
         long p = page == null ? 1 : Math.max(1, page);
         long s = size == null ? 10 : Math.max(1, Math.min(30, size));
-        List<Follow> all = lambdaQuery()
-                .eq(Follow::getUserId, uid)
-                .eq(Follow::getIsDeleted, 0)
-                .orderByDesc(Follow::getCreateTime)
-                .list();
-        int total = all.size();
+        List<Long> allIds = listFollowingUserIds(uid);
+        int total = allIds.size();
         int start = (int) ((p - 1) * s);
         int end = Math.min(total, start + (int) s);
-        List<Long> ids = start >= total ? List.of() : all.subList(start, end).stream().map(Follow::getFollowUserId).toList();
+        List<Long> ids = start >= total ? List.of() : allIds.subList(start, end);
         List<User> users = ids.isEmpty() ? List.of() : userService.listByIds(ids);
-        List<HotAuthorVO> list = users.stream().map(u -> {
-            HotAuthorVO vo = new HotAuthorVO();
+        Map<Long, User> userMap = new HashMap<>();
+        users.forEach(u -> userMap.put(u.getId(), u));
+
+        List<FollowAuthorVO> list = new ArrayList<>();
+        for (Long followUserId : ids) {
+            User u = userMap.get(followUserId);
+            if (u == null) continue;
+            FollowAuthorVO vo = new FollowAuthorVO();
             vo.setUserId(u.getId());
             vo.setNickname(u.getNickname());
             vo.setAvatar(u.getAvatar());
             vo.setIntro(u.getIntro());
             vo.setVipStatus(Boolean.TRUE.equals(u.getVipStatus()));
-            vo.setLikeCount(u.getLikeCount() == null ? RandomUtil.randomInt(0, 2000) : u.getLikeCount());
-            vo.setFansCount(u.getFansCount() == null ? 0 : u.getFansCount());
+            Integer likeCount = articleMapper.sumLikeCountByUserId(u.getId());
+            vo.setLikeCount(likeCount == null ? 0 : likeCount);
+            vo.setFansCount(countFansByUserId(u.getId()));
             vo.setFollowing(true);
-            return vo;
-        }).toList();
+            Article top = articleMapper.selectOne(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Article>()
+                    .eq(Article::getUserId, u.getId())
+                    .eq(Article::getIsDeleted, 0)
+                    .orderByDesc(Article::getLikeCount)
+                    .orderByDesc(Article::getCreateTime)
+                    .last("LIMIT 1")
+            );
+            if (top != null) {
+                vo.setTopArticleId(top.getId());
+                vo.setTopArticleTitle(top.getTitle());
+            }
+            list.add(vo);
+        }
 
         Map<String, Object> data = new HashMap<>();
         data.put("page", p);
@@ -142,13 +164,37 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
     @Override
     public List<Long> listFollowingUserIds(Long userId) {
         if (userId == null) return List.of();
-        return lambdaQuery()
+        String key = ZSET_FOLLOWING + userId;
+        Boolean hasKey = redis.hasKey(key);
+        if (Boolean.TRUE.equals(hasKey)) {
+            Set<String> members = redis.opsForZSet().reverseRange(key, 0, -1);
+            if (members == null || members.isEmpty()) return List.of();
+            return members.stream().map(Long::valueOf).toList();
+        }
+
+        List<Long> ids = lambdaQuery()
                 .eq(Follow::getUserId, userId)
                 .eq(Follow::getIsDeleted, 0)
                 .list()
                 .stream()
                 .map(Follow::getFollowUserId)
                 .toList();
+        if (!ids.isEmpty()) {
+            List<Follow> all = lambdaQuery()
+                    .eq(Follow::getUserId, userId)
+                    .eq(Follow::getIsDeleted, 0)
+                    .orderByDesc(Follow::getCreateTime)
+                    .list();
+            all.forEach(f -> {
+                if (f.getFollowUserId() == null || f.getCreateTime() == null) return;
+                redis.opsForZSet().add(
+                        java.util.Objects.requireNonNull(key),
+                        java.util.Objects.requireNonNull(f.getFollowUserId().toString()),
+                        f.getCreateTime().atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                );
+            });
+        }
+        return ids;
     }
 
     /**
@@ -159,5 +205,32 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
         if (keys != null && !keys.isEmpty()) {
             redis.delete(keys);
         }
+    }
+
+    /**
+     * 失效热门作者榜缓存（关注关系变更会影响粉丝数）。
+     */
+    private void invalidateHotAuthorsCache() {
+        Set<String> keys = redis.keys(CACHE_HOT_AUTHORS + "*");
+        if (keys != null && !keys.isEmpty()) {
+            redis.delete(keys);
+        }
+    }
+
+    private void invalidateFollowingSetCache(Long userId) {
+        if (userId == null) return;
+        redis.delete(ZSET_FOLLOWING + userId);
+    }
+
+    private void delayedInvalidateFollowingSetCache(Long userId) {
+        if (userId == null) return;
+        CompletableFuture.runAsync(() -> {
+            try {
+                TimeUnit.MILLISECONDS.sleep(DELAY_DELETE_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            invalidateFollowingSetCache(userId);
+        });
     }
 }

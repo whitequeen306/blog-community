@@ -37,6 +37,11 @@ public interface IUserService extends IService<User> {
     Result<Object> info();
 
     /**
+     * 查询指定用户公开主页信息。
+     */
+    Result<Object> profile(Long userId);
+
+    /**
      * 更新当前用户信息。
      */
     Result<Object> updateInfo(UserUpdateDTO dto);
@@ -50,4 +55,14 @@ public interface IUserService extends IService<User> {
      * 支付并升级为 VIP（可选使用优惠券）。
      */
     Result<Object> upgradeVip(VipUpgradeDTO dto);
+
+    /**
+     * 查询指定用户关注列表。
+     */
+    Result<Object> followingList(Long userId, Long page, Long size);
+
+    /**
+     * 查询指定用户粉丝列表。
+     */
+    Result<Object> fansList(Long userId, Long page, Long size);
 }

@@ -47,6 +47,11 @@ public interface ArticleService extends IService<Article> {
     Result<Object> purchased(Long page, Long size);
 
     /**
+     * 查询指定用户主页文章列表（按当前浏览者权限过滤）。
+     */
+    Result<Object> byUser(Long userId, Long page, Long size);
+
+    /**
      * 汇总某个作者全部文章的总点赞数。
      */
     Integer sumLikeCountByUserId(Long userId);

@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElButton, ElTag } from 'element-plus'
 
 const props = defineProps({
@@ -10,11 +11,17 @@ const props = defineProps({
 
 const emit = defineEmits(['follow'])
 const imgOk = ref(true)
+const router = useRouter()
 
 const rankLabel = computed(() => String(props.rank).padStart(2, '0'))
 
 function onFollow() {
   emit('follow', props.author)
+}
+
+function openProfile() {
+  if (!props.author?.userId) return
+  router.push(`/user/${props.author.userId}`)
 }
 </script>
 
@@ -22,12 +29,12 @@ function onFollow() {
   <div class="row">
     <div class="rank" :data-rank="rankLabel">{{ rankLabel }}</div>
 
-    <div class="avatar">
+    <div class="avatar clickable" @click="openProfile">
       <img v-if="imgOk" :src="author.avatar" alt="" @error="imgOk = false" />
       <div v-else class="fallback" aria-hidden="true">A</div>
     </div>
 
-    <div class="info">
+    <div class="info clickable" @click="openProfile">
       <div class="top">
         <div class="name">{{ author.nickname }}</div>
         <el-tag v-if="author.vipStatus" class="vip" size="small">VIP</el-tag>
@@ -106,6 +113,10 @@ function onFollow() {
     color: rgba(239, 231, 214, 0.6);
     background: rgba(0, 0, 0, 0.18);
   }
+}
+
+.clickable {
+  cursor: pointer;
 }
 
 .info {

@@ -41,6 +41,13 @@ const vipBasePrice = ref(888)
 const vipCoupons = ref([])
 const selectedVoucherId = ref(null)
 const activeFeed = ref('published')
+const relationVisible = ref(false)
+const relationTab = ref('following')
+const relationLoading = ref(false)
+const relationState = reactive({
+  following: [],
+  fans: [],
+})
 
 const state = reactive({
   loadingInfo: false,
@@ -160,6 +167,38 @@ function onScroll(e) {
 function logout() {
   user.logout()
   router.replace('/login')
+}
+
+function openRelationDialog(type) {
+  relationTab.value = type
+  relationVisible.value = true
+  loadRelation(type)
+}
+
+async function loadRelation(type) {
+  if (!user.userId) return
+  relationLoading.value = true
+  try {
+    const { data } = await api.get(`/user/${user.userId}/${type}`, { params: { page: 1, size: 50 } })
+    if (data.code !== 0) throw new Error(data.message || '加载失败')
+    relationState[type] = data.data?.list || []
+  } catch (e) {
+    if (shouldSilenceError(e)) return
+    ElMessage.error(e?.message || '加载失败')
+  } finally {
+    relationLoading.value = false
+  }
+}
+
+function switchRelationTab(type) {
+  relationTab.value = type
+  if (!relationState[type]?.length) loadRelation(type)
+}
+
+function openUserProfile(uid) {
+  if (!uid) return
+  relationVisible.value = false
+  router.push(`/user/${uid}`)
 }
 
 function openEditProfile() {
@@ -303,14 +342,14 @@ onMounted(async () => {
           <div class="n">{{ user.likeCount }}</div>
           <div class="k">获赞</div>
         </div>
-        <div class="s">
+        <button type="button" class="s clickable" @click="openRelationDialog('following')">
           <div class="n">{{ user.followCount }}</div>
           <div class="k">关注</div>
-        </div>
-        <div class="s">
+        </button>
+        <button type="button" class="s clickable" @click="openRelationDialog('fans')">
           <div class="n">{{ user.fansCount }}</div>
           <div class="k">粉丝</div>
-        </div>
+        </button>
       </div>
 
       <div class="actions">
@@ -324,6 +363,36 @@ onMounted(async () => {
         <span>{{ user.vipStatus ? '会员有效' : '未开通会员' }}</span>
       </div>
     </header>
+
+    <el-dialog
+      v-model="relationVisible"
+      title="关系列表"
+      width="min(92vw, 520px)"
+      append-to-body
+      destroy-on-close
+    >
+      <div class="relation-tabs">
+        <button type="button" class="feed-tab" :class="{ on: relationTab === 'following' }" @click="switchRelationTab('following')">关注</button>
+        <button type="button" class="feed-tab" :class="{ on: relationTab === 'fans' }" @click="switchRelationTab('fans')">粉丝</button>
+      </div>
+      <div v-loading="relationLoading" class="relation-list">
+        <button
+          v-for="u in relationState[relationTab]"
+          :key="`${relationTab}-${u.userId}`"
+          type="button"
+          class="relation-item"
+          @click="openUserProfile(u.userId)"
+        >
+          <img class="relation-avatar" :src="u.avatar" alt="" />
+          <div class="relation-meta">
+            <div class="relation-name">{{ u.nickname }}</div>
+            <div class="relation-intro">{{ u.intro || '这个人很神秘。' }}</div>
+          </div>
+          <span v-if="u.vipStatus" class="vip-mini">VIP</span>
+        </button>
+        <div v-if="!relationLoading && !(relationState[relationTab] || []).length" class="relation-empty">暂无数据</div>
+      </div>
+    </el-dialog>
 
     <el-dialog
       v-model="editVisible"
@@ -579,6 +648,10 @@ onMounted(async () => {
   text-align: center;
 }
 
+.s.clickable {
+  cursor: pointer;
+}
+
 .n {
   font-family: var(--font-ui);
   letter-spacing: 0.8px;
@@ -739,6 +812,64 @@ onMounted(async () => {
   border-color: rgba(25, 179, 165, 0.45);
   background: rgba(25, 179, 165, 0.14);
   box-shadow: inset 0 0 0 1px rgba(25, 179, 165, 0.2);
+}
+
+.relation-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.relation-list {
+  min-height: 120px;
+  display: grid;
+  gap: 8px;
+}
+
+.relation-item {
+  border: 1px solid var(--line);
+  background: rgba(16, 18, 25, 0.7);
+  border-radius: var(--radius-md);
+  padding: 8px 10px;
+  display: grid;
+  grid-template-columns: 42px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.relation-avatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 12px;
+  object-fit: cover;
+}
+
+.relation-name {
+  font-family: var(--font-title);
+}
+
+.relation-intro {
+  margin-top: 2px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+.vip-mini {
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 196, 109, 0.35);
+  background: rgba(242, 196, 109, 0.1);
+  color: rgba(242, 196, 109, 0.95);
+  font-size: 12px;
+}
+
+.relation-empty {
+  text-align: center;
+  color: var(--text-dim);
+  padding: 16px 0;
 }
 
 .sec-head {

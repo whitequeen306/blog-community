@@ -11,7 +11,7 @@ public class RedisKeyConstants {
 
     public static final String SET_ARTICLE_LIKED = "set:article:liked:"; // articleId -> set(userId)
     public static final String SET_ARTICLE_READ_USERS = "set:article:read:users:"; // articleId -> set(userId)
-    public static final String SET_FOLLOWING = "set:following:"; // userId -> set(targetUserId)
+    public static final String ZSET_FOLLOWING = "zset:following:"; // userId -> zset(targetUserId, score=createTimeMillis)
     public static final String ZSET_HOT_AUTHORS = "zset:hot:authors"; // member=userId, score=hot score
 
     public static final String SECKILL_STOCK = "seckill:stock:"; // voucherId

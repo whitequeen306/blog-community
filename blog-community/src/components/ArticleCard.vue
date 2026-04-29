@@ -31,6 +31,13 @@ const publishedText = computed(() => {
 function open() {
   router.push(`/article/${props.article.id}`)
 }
+
+function openAuthor(e) {
+  e?.stopPropagation?.()
+  const uid = props.article?.authorId
+  if (!uid) return
+  router.push(`/user/${uid}`)
+}
 </script>
 
 <template>
@@ -54,7 +61,7 @@ function open() {
       <div class="meta">
         <div class="author">
           <span class="dot" aria-hidden="true" />
-          <span class="name">{{ article.authorName }}</span>
+          <span class="name clickable-author" @click="openAuthor">{{ article.authorName }}</span>
         </div>
 
         <div class="stats">
@@ -208,6 +215,10 @@ function open() {
     color: rgba(239, 231, 214, 0.82);
     letter-spacing: 0.6px;
   }
+}
+
+.clickable-author {
+  cursor: pointer;
 }
 
 .stats {

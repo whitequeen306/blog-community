@@ -22,7 +22,9 @@ public class SaTokenConfig implements WebMvcConfigurer {
                         "/api/user/password/forgot",
                         "/api/category/list",
                         "/api/article/list",
+                        "/api/article/user/**",
                         "/api/article/detail/**",
+                        "/api/user/profile/**",
                         "/api/hot/authors",
                         "/api/seckill/list",
                         "/api/chat/stream"

@@ -74,6 +74,16 @@ public class ArticleController {
     }
 
     /**
+     * 分页查询指定用户主页文章列表。
+     */
+    @GetMapping("/user/{id}")
+    public Result<Object> byUser(@PathVariable Long id,
+                                 @RequestParam(required = false, defaultValue = "1") Long page,
+                                 @RequestParam(required = false, defaultValue = "10") Long size) {
+        return articleService.byUser(id, page, size);
+    }
+
+    /**
      * 分页查询当前登录用户已购买的文章。
      */
     @GetMapping("/purchased")

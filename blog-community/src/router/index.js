@@ -13,6 +13,7 @@ import { useUserStore } from '@/stores/user'
 const routes = [
   { path: '/', name: 'home', component: () => import('@/views/Home.vue') },
   { path: '/article/:id', name: 'article', component: () => import('@/views/ArticleDetail.vue') },
+  { path: '/user/:id', name: 'userProfile', component: () => import('@/views/UserProfile.vue') },
   { path: '/hot', name: 'hot', component: () => import('@/views/Hot.vue') },
   { path: '/login', name: 'login', component: () => import('@/views/Login.vue') },
   {

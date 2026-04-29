@@ -26,6 +26,7 @@ import static com.blog.constants.RedisKeyConstants.ZSET_HOT_AUTHORS;
 @Service
 @RequiredArgsConstructor
 public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> implements LikeService {
+    private static final String CACHE_HOT_AUTHORS = "cache:hot:authors:";
     private final RedisIdWorker idWorker;
     private final StringRedisTemplate redis;
     private final ArticleService articleService;
@@ -61,6 +62,7 @@ public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> im
             if (a.getUserId() != null) {
                 redis.opsForZSet().incrementScore(ZSET_HOT_AUTHORS, Objects.requireNonNull(a.getUserId()).toString(), -1D);
             }
+            invalidateHotAuthorsCache();
             invalidateArticleDetailCache(articleId);
             invalidateArticleListCache();
             liked = false;
@@ -89,6 +91,7 @@ public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> im
         if (a.getUserId() != null) {
             redis.opsForZSet().incrementScore(ZSET_HOT_AUTHORS, Objects.requireNonNull(a.getUserId()).toString(), 1D);
         }
+        invalidateHotAuthorsCache();
         invalidateArticleDetailCache(articleId);
         invalidateArticleListCache();
         LikeRecordVO likeRecordvo = new LikeRecordVO ();
@@ -119,6 +122,16 @@ public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> im
      */
     private void invalidateArticleListCache() {
         Set<String> keys = redis.keys(CACHE_ARTICLE_LIST + "*");
+        if (keys != null && !keys.isEmpty()) {
+            redis.delete(keys);
+        }
+    }
+
+    /**
+     * 失效热门作者榜缓存（写操作后走缓存旁路重建）。
+     */
+    private void invalidateHotAuthorsCache() {
+        Set<String> keys = redis.keys(CACHE_HOT_AUTHORS + "*");
         if (keys != null && !keys.isEmpty()) {
             redis.delete(keys);
         }
