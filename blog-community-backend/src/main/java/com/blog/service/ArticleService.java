@@ -1,6 +1,7 @@
 package com.blog.service;
 
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.blog.dto.ArticlePurchaseDTO;
 import com.blog.dto.ArticlePublishDTO;
 import com.blog.dto.Result;
 import com.blog.entity.Article;
@@ -57,7 +58,12 @@ public interface ArticleService extends IService<Article> {
     Integer sumLikeCountByUserId(Long userId);
 
     /**
-     * 购买 VIP 文章单篇阅读权限。
+     * 单篇购买前：价格与可用优惠券（需登录）。
      */
-    Result<Object> purchase(Long articleId);
+    Result<Object> purchaseOptions(Long articleId);
+
+    /**
+     * 购买 VIP 文章单篇阅读权限（可选优惠券，模拟支付）。
+     */
+    Result<Object> purchase(Long articleId, ArticlePurchaseDTO dto);
 }

@@ -1,6 +1,6 @@
 <script setup>
 import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
 import api, { shouldSilenceError } from '@/api'
@@ -16,6 +16,7 @@ import ArticleCard from '@/components/ArticleCard.vue'
  */
 
 const router = useRouter()
+const route = useRoute()
 const user = useUserStore()
 
 const avatarOk = ref(true)
@@ -316,6 +317,10 @@ onMounted(async () => {
     loadMy({ reset: true }),
     loadPurchased({ reset: true }),
   ])
+  if (route.query.openChangePassword === '1') {
+    openPasswordDialog()
+    router.replace({ path: '/profile' })
+  }
 })
 </script>
 
@@ -359,7 +364,6 @@ onMounted(async () => {
         <el-button class="logout" @click="logout">退出登录</el-button>
       </div>
       <div class="meta-row">
-        <span>ID {{ user.userId || '-' }}</span>
         <span>{{ user.vipStatus ? '会员有效' : '未开通会员' }}</span>
       </div>
     </header>

@@ -9,7 +9,7 @@ import AuthorRankItem from '@/components/AuthorRankItem.vue'
 /**
  * 关注页（需登录）
  * - 调用 /api/follow/list 获取关注作者列表
- * - 展示作者基础信息 + 代表作（最热门文章）
+ * - 展示作者基础信息与代表作（最热门文章）
  */
 
 const state = reactive({
@@ -85,7 +85,6 @@ onMounted(() => fetchList({ reset: true }))
     <header class="hero">
       <div class="kicker">FOLLOWING</div>
       <h1 class="page-title">你关注的作者</h1>
-      <p class="subtle">关注列表优先缓存读取，并展示每位作者的代表作。</p>
       <div class="hero-meta">
         <span>当前已加载 {{ state.list.length }} 位</span>
         <span>每页 {{ state.size }} 条</span>
@@ -94,7 +93,7 @@ onMounted(() => fetchList({ reset: true }))
 
     <main v-if="hasItems" class="list">
       <section v-for="(a, idx) in state.list" :key="a.userId" class="author-card paper-card rise-in">
-        <AuthorRankItem :author="a" :rank="idx + 1 + (state.page - 2) * state.size" @follow="toggleFollow" />
+        <AuthorRankItem :author="a" :rank="idx + 1" @follow="toggleFollow" />
         <button
           v-if="a.topArticleId"
           class="top-article"

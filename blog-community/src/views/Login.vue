@@ -1,7 +1,7 @@
 <script setup>
 import { reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 
 import api from '@/api'
 import { useUserStore } from '@/stores/user'
@@ -36,6 +36,34 @@ const loadingCode = ref(false)
 const loadingLogin = ref(false)
 const cooldown = ref(0)
 let timer = null
+
+/** 与暗房主题一致的 MessageBox（挂载在 body，需非 scoped 样式） */
+const MSGBOX_CLASS = 'darkroom-msgbox'
+const MSGBOX_OPTS = {
+  confirmButtonText: '确定',
+  customClass: MSGBOX_CLASS,
+  dangerouslyUseHTMLString: true,
+  showClose: false,
+}
+const NEW_USER_MSGBOX_OPTS = {
+  ...MSGBOX_OPTS,
+  confirmButtonText: '修改密码',
+  cancelButtonText: '稍后再说',
+  showCancelButton: true,
+  distinguishCancelAndClose: true,
+}
+
+const HTML_NEW_USER_ALERT = `
+<div class="darkroom-msgbox-body">
+  <p>你的账号已首次开通。<span class="darkroom-msgbox-em">初始登录密码</span>为 <span class="darkroom-msgbox-code">123456</span>（与「<span class="darkroom-msgbox-em">忘记密码</span>」重置后的密码一致）。为保障账号安全，请尽快前往「<span class="darkroom-msgbox-em">个人中心 → 修改密码</span>」更换密码。</p>
+</div>
+`
+
+const HTML_RESET_PWD_ALERT = `
+<div class="darkroom-msgbox-body">
+  <p>你的<span class="darkroom-msgbox-em">登录密码</span>已重置为 <span class="darkroom-msgbox-code">123456</span>。请使用该密码登录，并尽快前往「<span class="darkroom-msgbox-em">个人中心 → 修改密码</span>」更换为自有密码。</p>
+</div>
+`
 
 function stopTimer() {
   if (timer) {
@@ -116,8 +144,22 @@ async function login() {
     user.setLogin({ token: data.data.token, user: data.data.user })
     ElMessage.success('登录成功')
 
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    router.replace(redirect)
+    let goChangePasswordNow = false
+    if (data.data?.newlyRegistered) {
+      try {
+        await ElMessageBox.confirm(HTML_NEW_USER_ALERT, '安全提示', NEW_USER_MSGBOX_OPTS)
+        goChangePasswordNow = true
+      } catch {
+        ElMessage.info('你可以稍后在个人主页点击「修改密码」完成设置')
+      }
+    }
+
+    if (goChangePasswordNow) {
+      router.replace({ path: '/profile', query: { openChangePassword: '1' } })
+    } else {
+      const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+      router.replace(redirect)
+    }
   } catch (e) {
     ElMessage.error(e?.message || '登录失败')
   } finally {
@@ -166,8 +208,8 @@ async function resetPassword() {
       code: forgotForm.code,
     })
     if (data.code !== 0) throw new Error(data.message || '重置失败')
-    ElMessage.success(data.data || '密码已重置为123456')
     forgotVisible.value = false
+    await ElMessageBox.alert(HTML_RESET_PWD_ALERT, '密码已重置', MSGBOX_OPTS)
   } catch (e) {
     ElMessage.error(e?.message || '重置失败')
   } finally {
@@ -216,7 +258,7 @@ async function resetPassword() {
 
         <el-button class="btn" type="primary" :loading="loadingLogin" @click="login">登录</el-button>
         <button type="button" class="forgot-link" @click="openForgot">忘记密码？</button>
-        <div class="tip">未注册用户会自动创建账号（初始密码默认123456）</div>
+        <div class="tip">未注册手机号请使用「验证码登录」完成首次开通；已注册用户可使用密码登录。</div>
       </el-form>
     </div>
     <el-dialog
@@ -241,7 +283,7 @@ async function resetPassword() {
       </el-form>
       <template #footer>
         <el-button @click="forgotVisible = false">取消</el-button>
-        <el-button type="primary" :loading="forgotLoading" @click="resetPassword">重置为123456</el-button>
+        <el-button type="primary" :loading="forgotLoading" @click="resetPassword">确认重置</el-button>
       </template>
     </el-dialog>
   </div>
@@ -373,5 +415,78 @@ async function resetPassword() {
   text-align: center;
   color: rgba(239, 231, 214, 0.62);
   font-size: 12px;
+}
+</style>
+
+<style lang="scss">
+/* ElMessageBox 挂在 body 上，不用 scoped */
+.el-overlay.is-message-box {
+  background-color: rgba(8, 10, 14, 0.72);
+}
+
+.darkroom-msgbox.el-message-box {
+  --el-messagebox-width: min(92vw, 440px);
+  background: linear-gradient(180deg, rgba(18, 20, 28, 0.98), rgba(12, 13, 16, 0.96)) !important;
+  border: 1px solid rgba(239, 231, 214, 0.16) !important;
+  border-radius: var(--radius-xl, 22px) !important;
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75) !important;
+  backdrop-filter: blur(10px);
+}
+
+.darkroom-msgbox .el-message-box__header {
+  padding-bottom: 6px;
+}
+
+.darkroom-msgbox .el-message-box__title {
+  color: rgba(242, 196, 109, 0.95) !important;
+  font-family: var(--font-title, 'ZCOOL XiaoWei', serif);
+  font-weight: 400;
+  letter-spacing: 0.6px;
+}
+
+.darkroom-msgbox .el-message-box__content {
+  padding-top: 4px;
+}
+
+.darkroom-msgbox .el-message-box__message {
+  color: rgba(239, 231, 214, 0.84) !important;
+  font-family: var(--font-body, 'LXGW WenKai', serif);
+  font-size: 14px;
+  line-height: 1.65;
+}
+
+.darkroom-msgbox .darkroom-msgbox-body p {
+  margin: 0;
+}
+
+.darkroom-msgbox .darkroom-msgbox-em {
+  color: rgba(240, 75, 58, 0.98) !important;
+  font-weight: 600;
+}
+
+.darkroom-msgbox .darkroom-msgbox-code {
+  color: rgba(240, 75, 58, 1) !important;
+  font-weight: 700;
+  font-family: var(--font-mono, 'Victor Mono', ui-monospace, monospace);
+  letter-spacing: 0.08em;
+  font-size: 1.05em;
+}
+
+.darkroom-msgbox .el-message-box__btns {
+  padding-top: 14px;
+}
+
+.darkroom-msgbox .el-button--primary {
+  background: linear-gradient(180deg, rgba(25, 179, 165, 0.32), rgba(25, 179, 165, 0.12)) !important;
+  border-color: rgba(25, 179, 165, 0.5) !important;
+  color: rgba(239, 231, 214, 0.94) !important;
+  font-family: var(--font-ui, 'ZCOOL QingKe HuangYou', cursive);
+  letter-spacing: 0.85px;
+}
+
+.darkroom-msgbox .el-button--primary:hover {
+  background: linear-gradient(180deg, rgba(25, 179, 165, 0.42), rgba(25, 179, 165, 0.18)) !important;
+  border-color: rgba(25, 179, 165, 0.65) !important;
+  color: rgba(252, 250, 242, 0.98) !important;
 }
 </style>

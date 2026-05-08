@@ -1,2 +1,6 @@
 /.vscode/launch.json
 /blog-community-backend/target/
+
+# IDE / local tooling (do not commit)
+.idea/
+.specstory/

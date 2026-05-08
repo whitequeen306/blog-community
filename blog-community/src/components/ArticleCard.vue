@@ -28,6 +28,11 @@ const publishedText = computed(() => {
   return `${yyyy}-${mm}-${dd}`
 })
 
+const coverOk = computed(() => {
+  const url = String(props.article?.coverUrl || '').trim()
+  return !!url
+})
+
 function open() {
   router.push(`/article/${props.article.id}`)
 }
@@ -43,7 +48,8 @@ function openAuthor(e) {
 <template>
   <article class="card paper-card rise-in" :class="{ two: twoColumn }" @click="open">
     <div class="cover">
-      <div  class="fallback" aria-hidden="true">
+      <img v-if="coverOk" class="img" :src="article.coverUrl" alt="" loading="lazy" decoding="async" />
+      <div v-else class="fallback" aria-hidden="true">
         <span>点击查看详情</span>
       </div>
 
@@ -52,6 +58,8 @@ function openAuthor(e) {
         <el-tag v-if="article.visible === 'vip' && Number(article.price) > 0" class="vip-price" size="small">¥{{ article.price }}</el-tag>
         <el-tag v-if="article.categoryName" class="cat" size="small">{{ article.categoryName }}</el-tag>
       </div>
+
+      <div class="sheen" aria-hidden="true" />
     </div>
 
     <div class="body">
@@ -102,13 +110,24 @@ function openAuthor(e) {
   border-bottom: 1px solid rgba(239, 231, 214, 0.12);
   overflow: hidden;
 
-  img {
+  .img {
     width: 100%;
     height: 100%;
     object-fit: cover;
     filter: contrast(1.02) saturate(0.92);
     transform: scale(1.03);
     transition: transform 220ms ease;
+  }
+
+  .sheen {
+    position: absolute;
+    inset: -40% -60%;
+    pointer-events: none;
+    background: radial-gradient(closest-side, rgba(239, 231, 214, 0.12), transparent 60%);
+    transform: rotate(16deg) translateX(-22%);
+    opacity: 0;
+    transition: opacity 220ms ease, transform 220ms ease;
+    mix-blend-mode: screen;
   }
 
   .fallback {
@@ -127,8 +146,13 @@ function openAuthor(e) {
   }
 }
 
-.card:hover .cover img {
+.card:hover .cover .img {
   transform: scale(1.08) rotate(-0.3deg);
+}
+
+.card:hover .cover .sheen {
+  opacity: 1;
+  transform: rotate(16deg) translateX(6%);
 }
 
 .badges {

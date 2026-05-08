@@ -41,6 +41,25 @@ const state = reactive({
 const showLogin = ref(false)
 const pendingAction = ref(null)
 
+/** 单篇解锁支付弹窗（与个人页 VIP 支付页同源交互） */
+const purchaseVisible = ref(false)
+const purchaseLoading = ref(false)
+const purchasePaying = ref(false)
+const purchaseBasePrice = ref(0)
+const purchaseTitleHint = ref('')
+const purchaseCoupons = ref([])
+const selectedPurchaseVoucherId = ref(null)
+
+const purchaseDiscount = computed(() => {
+  const c = purchaseCoupons.value.find((x) => String(x.voucherId) === String(selectedPurchaseVoucherId.value))
+  const n = Number(c?.discountAmount ?? 0)
+  const raw = Number.isFinite(n) ? n : 0
+  const base = Number(purchaseBasePrice.value || 0)
+  return Math.min(base, Math.max(0, raw))
+})
+
+const purchasePayAmount = computed(() => Math.max(0, Number(purchaseBasePrice.value || 0) - purchaseDiscount.value))
+
 const authorImgOk = ref(true)
 
 // marked v9+ no longer supports a "highlight" option.
@@ -143,20 +162,69 @@ function onClickUnlock() {
   router.push('/hot')
 }
 
-async function purchaseArticle() {
+async function openPurchaseDialog() {
   if (!state.article?.id) return
   if (!user.isLogin) {
     ElMessage.warning('请先登录')
-    return requireLoginThen(purchaseArticle)
+    return requireLoginThen(openPurchaseDialog)
   }
+  purchaseVisible.value = true
+  purchaseLoading.value = true
+  selectedPurchaseVoucherId.value = null
+  purchaseCoupons.value = []
+  purchaseTitleHint.value = state.article.title || ''
   try {
-    const { data } = await api.post(`/article/purchase/${state.article.id}`)
-    if (data.code !== 0) throw new Error(data.message || '购买失败')
-    ElMessage.success('购买成功，已为你解锁该文章')
+    const { data } = await api.get(`/article/purchase/options/${state.article.id}`)
+    if (data.code !== 0) throw new Error(data.message || '加载失败')
+    const d = data.data || {}
+    if (d.needNotPay) {
+      purchaseVisible.value = false
+      ElMessage.success(d.reason === 'vip' ? '你已是 VIP，本篇可直接阅读' : '你是本文作者，无需购买')
+      await load()
+      return
+    }
+    if (d.alreadyPurchased) {
+      purchaseVisible.value = false
+      ElMessage.success('你已购买过本篇')
+      await load()
+      return
+    }
+    purchaseBasePrice.value = Number(d.basePrice ?? 0)
+    purchaseTitleHint.value = d.articleTitle || purchaseTitleHint.value
+    purchaseCoupons.value = Array.isArray(d.coupons) ? d.coupons : []
+  } catch (e) {
+    purchaseVisible.value = false
+    if (shouldSilenceError(e)) return
+    ElMessage.error(e?.message || '加载失败')
+  } finally {
+    purchaseLoading.value = false
+  }
+}
+
+async function confirmPayPurchase() {
+  if (!state.article?.id || purchasePaying.value) return
+  purchasePaying.value = true
+  try {
+    const body = {}
+    if (selectedPurchaseVoucherId.value != null && selectedPurchaseVoucherId.value !== '') {
+      body.voucherId = selectedPurchaseVoucherId.value
+    }
+    const { data } = await api.post(`/article/purchase/${state.article.id}`, body)
+    if (data.code !== 0) throw new Error(data.message || '支付失败')
+    const paid = Number(data.data?.paidAmount ?? data.data?.price ?? 0)
+    const used = !!data.data?.couponApplied
+    ElMessage.success(
+      used
+        ? `支付成功（实付 ¥${paid.toFixed(2)}，已使用优惠券），已解锁本篇`
+        : `支付成功（实付 ¥${paid.toFixed(2)}），已解锁本篇`,
+    )
+    purchaseVisible.value = false
     await load()
   } catch (e) {
     if (shouldSilenceError(e)) return
-    ElMessage.error(e?.message || '购买失败')
+    ElMessage.error(e?.message || '支付失败')
+  } finally {
+    purchasePaying.value = false
   }
 }
 
@@ -343,13 +411,55 @@ watch(
               <el-button v-if="!user.isLogin" type="primary" @click="onClickUnlock">登录解锁</el-button>
               <template v-else>
                 <el-button type="primary" @click="onClickUnlock">去开通 VIP</el-button>
-                <el-button type="warning" @click="purchaseArticle">购买本篇</el-button>
+                <el-button type="warning" @click="openPurchaseDialog">购买本篇</el-button>
               </template>
             </div>
           </div>
         </div>
       </section>
     </article>
+
+    <el-dialog
+      v-model="purchaseVisible"
+      title="解锁本篇（模拟支付）"
+      width="min(92vw, 460px)"
+      class="article-purchase-dialog"
+      append-to-body
+      destroy-on-close
+    >
+      <div v-loading="purchaseLoading" class="purchase-box">
+        <p v-if="purchaseTitleHint" class="purchase-article-name">{{ purchaseTitleHint }}</p>
+        <div class="purchase-row">
+          <span>本篇原价</span>
+          <strong>¥{{ Number(purchaseBasePrice).toFixed(2) }}</strong>
+        </div>
+        <el-form-item label="选择优惠券（可选）">
+          <el-select v-model="selectedPurchaseVoucherId" clearable placeholder="不使用优惠券" class="purchase-select">
+            <el-option
+              v-for="c in purchaseCoupons"
+              :key="c.voucherId"
+              :label="`${c.title} - 减¥${Number(c.discountAmount || 0).toFixed(2)}`"
+              :value="c.voucherId"
+            />
+          </el-select>
+        </el-form-item>
+        <div class="purchase-row discount">
+          <span>优惠抵扣</span>
+          <strong>-¥{{ Number(purchaseDiscount).toFixed(2) }}</strong>
+        </div>
+        <div class="purchase-row final">
+          <span>实付金额</span>
+          <strong>¥{{ Number(purchasePayAmount).toFixed(2) }}</strong>
+        </div>
+        <p class="purchase-tip">请确认金额后点击「立即支付」，模拟支付成功后将解锁全文。</p>
+      </div>
+      <template #footer>
+        <el-button @click="purchaseVisible = false">取消</el-button>
+        <el-button type="primary" class="purchase-pay-btn" :loading="purchasePaying" :disabled="purchaseLoading" @click="confirmPayPurchase">
+          立即支付
+        </el-button>
+      </template>
+    </el-dialog>
 
     <LoginModal v-model="showLogin" :onSuccess="onLoginSuccess" />
   </div>
@@ -669,6 +779,60 @@ watch(
     font-family: var(--font-ui);
     letter-spacing: 0.8px;
   }
+}
+
+.purchase-box {
+  display: grid;
+  gap: 10px;
+}
+
+.purchase-article-name {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(239, 231, 214, 0.72);
+  font-family: var(--font-body);
+}
+
+.purchase-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 1px solid rgba(239, 231, 214, 0.14);
+  background: rgba(0, 0, 0, 0.16);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-family: var(--font-ui);
+  letter-spacing: 0.6px;
+}
+
+.purchase-row.discount strong {
+  color: rgba(25, 179, 165, 0.95);
+}
+
+.purchase-row.final strong {
+  color: rgba(242, 196, 109, 0.95);
+  font-size: 18px;
+}
+
+.purchase-tip {
+  margin: 0;
+  color: rgba(239, 231, 214, 0.62);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.purchase-select {
+  width: 100%;
+}
+
+.purchase-pay-btn {
+  font-family: var(--font-ui);
+  letter-spacing: 0.8px;
+}
+
+.purchase-box :deep(.el-form-item) {
+  margin-bottom: 0;
 }
 
 @media (max-width: 520px) {

@@ -10,6 +10,7 @@ import com.blog.mapper.LikeRecordMapper;
 import com.blog.service.ArticleService;
 import com.blog.service.LikeService;
 import com.blog.utils.RedisIdWorker;
+import com.blog.utils.RedisKeyCleaner;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
@@ -17,10 +18,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.Objects;
-import java.util.Set;
 
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_DETAIL;
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_LIST;
+import static com.blog.constants.RedisKeyConstants.CACHE_USER_TOTAL_LIKES;
 import static com.blog.constants.RedisKeyConstants.SET_ARTICLE_LIKED;
 import static com.blog.constants.RedisKeyConstants.ZSET_HOT_AUTHORS;
 @Service
@@ -30,6 +31,7 @@ public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> im
     private final RedisIdWorker idWorker;
     private final StringRedisTemplate redis;
     private final ArticleService articleService;
+    private final RedisKeyCleaner redisKeyCleaner;
 
     /**
      * 点赞与取消点赞切换，并同步点赞集合、热门分值与相关缓存。
@@ -65,6 +67,7 @@ public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> im
             invalidateHotAuthorsCache();
             invalidateArticleDetailCache(articleId);
             invalidateArticleListCache();
+            invalidateUserTotalLikesCache(a.getUserId());
             liked = false;
             LikeRecordVO likeRecordvo = new LikeRecordVO ();
             likeRecordvo.setLiked (liked);
@@ -94,6 +97,7 @@ public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> im
         invalidateHotAuthorsCache();
         invalidateArticleDetailCache(articleId);
         invalidateArticleListCache();
+        invalidateUserTotalLikesCache(a.getUserId());
         LikeRecordVO likeRecordvo = new LikeRecordVO ();
         likeRecordvo.setLiked (liked);
         likeRecordvo.setLikeCount (latestLikeCount(articleId, likeCount));
@@ -121,19 +125,21 @@ public class LikeServiceImpl extends ServiceImpl<LikeRecordMapper,LikeRecord> im
      * 删除首页文章列表缓存。
      */
     private void invalidateArticleListCache() {
-        Set<String> keys = redis.keys(CACHE_ARTICLE_LIST + "*");
-        if (keys != null && !keys.isEmpty()) {
-            redis.delete(keys);
-        }
+        redisKeyCleaner.deleteByPattern(CACHE_ARTICLE_LIST + "*");
     }
 
     /**
      * 失效热门作者榜缓存（写操作后走缓存旁路重建）。
      */
     private void invalidateHotAuthorsCache() {
-        Set<String> keys = redis.keys(CACHE_HOT_AUTHORS + "*");
-        if (keys != null && !keys.isEmpty()) {
-            redis.delete(keys);
-        }
+        redisKeyCleaner.deleteByPattern(CACHE_HOT_AUTHORS + "*");
+    }
+
+    /**
+     * 失效指定用户的获赞总数缓存。
+     */
+    private void invalidateUserTotalLikesCache(Long userId) {
+        if (userId == null) return;
+        redis.delete(CACHE_USER_TOTAL_LIKES + userId);
     }
 }

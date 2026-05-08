@@ -12,11 +12,13 @@ import com.blog.entity.User;
 import com.blog.service.FollowService;
 import com.blog.service.IUserService;
 import com.blog.utils.RedisIdWorker;
+import com.blog.utils.RedisKeyCleaner;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -27,6 +29,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_LIST;
+import static com.blog.constants.RedisKeyConstants.CACHE_FANS_COUNT;
+import static com.blog.constants.RedisKeyConstants.CACHE_FOLLOW_COUNT;
 import static com.blog.constants.RedisKeyConstants.ZSET_FOLLOWING;
 
 @Service
@@ -38,6 +42,53 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
     private final ArticleMapper articleMapper;
     private final RedisIdWorker idWorker;
     private final StringRedisTemplate redis;
+    private final RedisKeyCleaner redisKeyCleaner;
+
+    /**
+     * 统计指定用户关注人数（带5分钟缓存）。
+     */
+    @Override
+    public Integer countFollowingByUserId(Long userId) {
+        if (userId == null) return 0;
+        String cacheKey = CACHE_FOLLOW_COUNT + userId;
+        String cachedStr = redis.opsForValue().get(cacheKey);
+        if (cachedStr != null && !cachedStr.isBlank()) {
+            try {
+                return Integer.parseInt(cachedStr.trim());
+            } catch (NumberFormatException ignored) {
+                redis.delete(cacheKey);
+            }
+        }
+        int count = Math.toIntExact(lambdaQuery()
+                .eq(Follow::getUserId, userId)
+                .eq(Follow::getIsDeleted, 0)
+                .count());
+        redis.opsForValue().set(cacheKey, String.valueOf(count), Duration.ofMinutes(5));
+        return count;
+    }
+
+    /**
+     * 统计指定用户粉丝人数（带5分钟缓存）。
+     */
+    @Override
+    public Integer countFansByUserId(Long userId) {
+        if (userId == null) return 0;
+        String cacheKey = CACHE_FANS_COUNT + userId;
+        String cachedStr = redis.opsForValue().get(cacheKey);
+        if (cachedStr != null && !cachedStr.isBlank()) {
+            try {
+                return Integer.parseInt(cachedStr.trim());
+            } catch (NumberFormatException ignored) {
+                redis.delete(cacheKey);
+            }
+        }
+        int count = Math.toIntExact(lambdaQuery()
+                .eq(Follow::getFollowUserId, userId)
+                .eq(Follow::getIsDeleted, 0)
+                .count());
+        redis.opsForValue().set(cacheKey, String.valueOf(count), Duration.ofMinutes(5));
+        return count;
+    }
 
     /**
      * 关注与取关的切换逻辑，并同步 Redis 关注集合。
@@ -74,6 +125,9 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
         delayedInvalidateFollowingSetCache(uid);
         invalidateArticleListCache();
         invalidateHotAuthorsCache();
+        // 清除双方计数缓存（自己的关注数、对方的粉丝数）
+        invalidateFollowCountCache(uid);
+        invalidateFansCountCache(targetUserId);
 
         Map<String, Object> data = new HashMap<>();
         data.put("following", following);
@@ -135,30 +189,6 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
     }
 
     /**
-     * 统计指定用户关注人数。
-     */
-    @Override
-    public Integer countFollowingByUserId(Long userId) {
-        if (userId == null) return 0;
-        return Math.toIntExact(lambdaQuery()
-                .eq(Follow::getUserId, userId)
-                .eq(Follow::getIsDeleted, 0)
-                .count());
-    }
-
-    /**
-     * 统计指定用户粉丝人数。
-     */
-    @Override
-    public Integer countFansByUserId(Long userId) {
-        if (userId == null) return 0;
-        return Math.toIntExact(lambdaQuery()
-                .eq(Follow::getFollowUserId, userId)
-                .eq(Follow::getIsDeleted, 0)
-                .count());
-    }
-
-    /**
      * 查询指定用户关注用户 ID 列表。
      */
     @Override
@@ -201,20 +231,14 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
      * 失效首页文章列表缓存。
      */
     private void invalidateArticleListCache() {
-        Set<String> keys = redis.keys(CACHE_ARTICLE_LIST + "*");
-        if (keys != null && !keys.isEmpty()) {
-            redis.delete(keys);
-        }
+        redisKeyCleaner.deleteByPattern(CACHE_ARTICLE_LIST + "*");
     }
 
     /**
      * 失效热门作者榜缓存（关注关系变更会影响粉丝数）。
      */
     private void invalidateHotAuthorsCache() {
-        Set<String> keys = redis.keys(CACHE_HOT_AUTHORS + "*");
-        if (keys != null && !keys.isEmpty()) {
-            redis.delete(keys);
-        }
+        redisKeyCleaner.deleteByPattern(CACHE_HOT_AUTHORS + "*");
     }
 
     private void invalidateFollowingSetCache(Long userId) {
@@ -232,5 +256,21 @@ public class FollowServiceImpl extends ServiceImpl<FollowMapper, Follow> impleme
             }
             invalidateFollowingSetCache(userId);
         });
+    }
+
+    /**
+     * 失效指定用户的关注计数缓存。
+     */
+    private void invalidateFollowCountCache(Long userId) {
+        if (userId == null) return;
+        redis.delete(CACHE_FOLLOW_COUNT + userId);
+    }
+
+    /**
+     * 失效指定用户的粉丝计数缓存。
+     */
+    private void invalidateFansCountCache(Long userId) {
+        if (userId == null) return;
+        redis.delete(CACHE_FANS_COUNT + userId);
     }
 }

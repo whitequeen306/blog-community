@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, reactive } from 'vue'
+import { computed, onMounted, reactive, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 
@@ -137,6 +137,24 @@ onMounted(async () => {
   await loadUser()
   await loadArticles({ reset: true })
 })
+
+watch(
+  () => route.params.id,
+  async (id, oldId) => {
+    if (String(id ?? '') === String(oldId ?? '')) return
+    state.user = null
+    state.isSelf = false
+    state.isFollowing = false
+    state.list = []
+    state.page = 1
+    state.hasMore = true
+    state.relationVisible = false
+    state.relations.following = []
+    state.relations.fans = []
+    await loadUser()
+    await loadArticles({ reset: true })
+  },
+)
 </script>
 
 <template>

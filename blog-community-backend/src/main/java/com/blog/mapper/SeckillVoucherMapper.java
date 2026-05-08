@@ -7,6 +7,7 @@ import org.apache.ibatis.annotations.Param;
 import org.apache.ibatis.annotations.Select;
 import org.apache.ibatis.annotations.Update;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Mapper
@@ -16,6 +17,12 @@ public interface SeckillVoucherMapper extends BaseMapper<SeckillVoucher> {
      */
     @Update("UPDATE tb_seckill_voucher SET stock = stock - 1, update_time = NOW() WHERE voucher_id = #{voucherId} AND stock > 0 AND is_deleted = 0")
     int decreaseStock(@Param("voucherId") Long voucherId);
+
+    /**
+     * 启动时批量重置秒杀券时间窗。
+     */
+    @Update("UPDATE tb_seckill_voucher SET begin_time = #{beginTime}, end_time = #{endTime}, update_time = NOW() WHERE is_deleted = 0")
+    int resetAllTimeWindow(@Param("beginTime") LocalDateTime beginTime, @Param("endTime") LocalDateTime endTime);
 
     /**
      * 按 voucher_id 批量查询优惠券信息。

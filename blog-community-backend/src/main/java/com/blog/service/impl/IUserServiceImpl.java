@@ -3,6 +3,7 @@ package com.blog.service.impl;
 import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.DigestUtil;
+import cn.hutool.crypto.digest.BCrypt;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.blog.dto.CodeDTO;
 import com.blog.dto.ChangePasswordDTO;
@@ -22,13 +23,17 @@ import com.blog.mapper.FollowMapper;
 import com.blog.mapper.SeckillVoucherMapper;
 import com.blog.mapper.VoucherOrderMapper;
 import com.blog.service.IUserService;
+import com.blog.utils.RedisCacheClient;
+import com.blog.utils.RedisKeyCleaner;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import cn.dev33.satoken.stp.StpUtil;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import com.blog.mapper.UserMapper;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.math.BigDecimal;
 import java.util.ArrayList;
@@ -37,9 +42,10 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
+import static com.blog.constants.RedisKeyConstants.CACHE_USER_INFO;
+import static com.blog.constants.RedisKeyConstants.CACHE_USER_PROFILE;
 import static com.blog.constants.RedisKeyConstants.CODE_KEY;
 
 @Slf4j
@@ -58,9 +64,13 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
     private VoucherOrderMapper voucherOrderMapper;
     @Autowired
     private SeckillVoucherMapper seckillVoucherMapper;
+    @Autowired
+    private RedisKeyCleaner redisKeyCleaner;
+    @Autowired
+    private RedisCacheClient cacheClient;
 
     /**
-     * 生成并发送验证码（当前实现会把验证码返回给前端，便于本地联调）。
+     * 生成并发送验证码（不回传验证码到前端）。
      */
     @Override
     public Result<Object> sendCode(CodeDTO dto) {
@@ -69,9 +79,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
          String code= RandomUtil.randomNumbers (6);
        stringRedisTemplate.opsForValue ().set (codeKey, Objects.requireNonNull(code),1, TimeUnit.MINUTES);
        log.info ("验证码是：{}",code);
-        Map<String, Object> data = new HashMap<>();
-        data.put("code", code);
-        return Result.ok(data);
+        return Result.ok("验证码已发送");
     }
 
     /**
@@ -98,14 +106,22 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
             }
         }
 
+        boolean newlyRegistered = false;
         User user = lambdaQuery().eq(User::getPhone, phone).one();
         if (user == null) {
+            // 禁止未注册手机号仅凭「公开默认密码」完成注册，必须先走验证码完成首次开通
+            if (byPassword) {
+                return Result.fail("该手机号尚未注册，请切换到「验证码登录」完成首次注册后再使用密码登录");
+            }
+            if (!byCode) {
+                return Result.fail("请输入验证码或密码");
+            }
+            newlyRegistered = true;
             user = new User();
             user.setId(null);
             user.setPhone(phone);
-            String initPlain = byPassword ? loginPassword : defaultInitialPassword();
-            user.setPassword(hashPassword(phone, initPlain));
-            user.setNickname("用户_" +RandomUtil.randomString (10));
+            user.setPassword(hashPassword(defaultInitialPassword()));
+            user.setNickname("用户_" +RandomUtil.randomString (9));
             user.setAvatar("https://images.unsplash.com/photo-1520975958225-ae35713f11ff?auto=format&fit=crop&w=256&q=80");
             user.setIntro("一句简短的自我介绍，像页脚的小字。");
             user.setVipStatus(false);
@@ -118,11 +134,11 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         } else {
             if (byPassword) {
                 if (StrUtil.isBlank(user.getPassword())) {
-                    user.setPassword(hashPassword(phone, defaultInitialPassword()));
+                    user.setPassword(hashPassword(defaultInitialPassword()));
                     user.setUpdateTime(LocalDateTime.now());
                     updateById(user);
                 }
-                if (!StrUtil.equals(user.getPassword(), hashPassword(phone, loginPassword))) {
+                if (!verifyPasswordAndUpgradeIfNeeded(user, loginPassword)) {
                     return Result.fail("密码错误");
                 }
             }
@@ -130,15 +146,19 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
 
         if (user.getId() != null && byCode && byPassword) {
             // 验证码登录同时提交了 password，则视为更新登录密码
-            user.setPassword(hashPassword(phone, loginPassword));
+            user.setPassword(hashPassword(loginPassword));
             user.setUpdateTime(LocalDateTime.now());
             updateById(user);
+        }
+        if (byCode) {
+            stringRedisTemplate.delete(CODE_KEY + phone);
         }
         StpUtil.login(user.getId());
         String token = StpUtil.getTokenValue();
         Map<String, Object> data = new HashMap<>();
         data.put("token", token);
         data.put("user", toUserVO(user));
+        data.put("newlyRegistered", newlyRegistered);
         return Result.ok(data);
     }
 
@@ -161,7 +181,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         if (user == null) {
             return Result.error(404, "用户不存在");
         }
-        user.setPassword(hashPassword(phone, defaultInitialPassword()));
+        user.setPassword(hashPassword(defaultInitialPassword()));
         user.setUpdateTime(LocalDateTime.now());
         updateById(user);
         stringRedisTemplate.delete(codeKey);
@@ -183,17 +203,57 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         if (StrUtil.equals(oldPassword, newPassword)) {
             return Result.fail("新密码不能与旧密码相同");
         }
-        String oldHash = hashPassword(user.getPhone(), oldPassword);
-        if (!StrUtil.equals(user.getPassword(), oldHash)) {
+        if (!verifyPasswordAndUpgradeIfNeeded(user, oldPassword)) {
             return Result.fail("旧密码错误");
         }
-        user.setPassword(hashPassword(user.getPhone(), newPassword));
+        user.setPassword(hashPassword(newPassword));
         user.setUpdateTime(LocalDateTime.now());
         updateById(user);
         return Result.ok("密码修改成功");
     }
 
-    private static String hashPassword(String phone, String plainPassword) {
+    /**
+     * 密码统一采用 BCrypt 单向哈希存储（自动盐）。
+     */
+    private static String hashPassword(String plainPassword) {
+        return BCrypt.hashpw(StrUtil.blankToDefault(plainPassword, ""));
+    }
+
+    /**
+     * 兼容历史口令格式（明文/旧SHA256）并在验证成功后自动升级到 BCrypt。
+     */
+    private boolean verifyPasswordAndUpgradeIfNeeded(User user, String plainPassword) {
+        if (user == null) {
+            return false;
+        }
+        String raw = StrUtil.blankToDefault(plainPassword, "");
+        String stored = StrUtil.blankToDefault(user.getPassword(), "");
+        if (StrUtil.isBlank(stored)) {
+            return false;
+        }
+        if (isBcryptHash(stored)) {
+            return BCrypt.checkpw(raw, stored);
+        }
+        boolean matched = StrUtil.equals(stored, raw)
+                || StrUtil.equals(stored, legacySha256Password(user.getPhone(), raw));
+        if (!matched) {
+            return false;
+        }
+        user.setPassword(hashPassword(raw));
+        user.setUpdateTime(LocalDateTime.now());
+        updateById(user);
+        return true;
+    }
+
+    private static boolean isBcryptHash(String value) {
+        if (StrUtil.isBlank(value)) return false;
+        return value.startsWith("$2a$") || value.startsWith("$2b$") || value.startsWith("$2y$");
+    }
+
+    /**
+     * 历史版本口令（SHA256(plain:phone)），仅用于兼容校验。
+     */
+    private static String legacySha256Password(String phone, String plainPassword) {
         return DigestUtil.sha256Hex(StrUtil.blankToDefault(plainPassword, "") + ":" + StrUtil.blankToDefault(phone, ""));
     }
 
@@ -202,7 +262,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
     }
 
     /**
-     * 查询当前登录用户基础信息。
+     * 查询当前登录用户基础信息（自己的信息不缓存，保持实时）。
      */
     @Override
     public Result<Object> info() {
@@ -215,15 +275,27 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
     }
 
     /**
-     * 查询指定用户公开主页信息（含是否已关注）。
+     * 查询指定用户公开主页信息（含是否已关注），带15分钟缓存。
+     * 注意：isFollowing/isSelf 为实时计算，不缓存。
      */
     @Override
     public Result<Object> profile(Long userId) {
         if (userId == null || userId <= 0) return Result.error(400, "参数错误");
-        User user = getById(userId);
-        if (user == null || (user.getIsDeleted() != null && user.getIsDeleted() == 1)) {
-            return Result.error(404, "用户不存在");
-        }
+        String cacheKey = CACHE_USER_PROFILE + userId;
+        UserVO vo = cacheClient.queryWithPassThrough(
+                cacheKey,
+                UserVO.class,
+                Duration.ofMinutes(15),
+                Duration.ofMinutes(1),
+                (v) -> {
+                    User user = getById(userId);
+                    if (user == null || (user.getIsDeleted() != null && user.getIsDeleted() == 1)) {
+                        return null;
+                    }
+                    return toUserVO(user);
+                }
+        );
+        if (vo == null) return Result.error(404, "用户不存在");
         Long viewerId = null;
         try {
             if (StpUtil.isLogin()) viewerId = StpUtil.getLoginIdAsLong();
@@ -237,14 +309,14 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
                     .eq(com.blog.entity.Follow::getIsDeleted, 0)) > 0;
         }
         Map<String, Object> data = new HashMap<>();
-        data.put("user", toUserVO(user));
+        data.put("user", vo);
         data.put("isFollowing", isFollowing);
         data.put("isSelf", viewerId != null && viewerId.equals(userId));
         return Result.ok(data);
     }
 
     /**
-     * 更新当前用户资料并回传最新信息。
+     * 更新当前用户资料并回传最新信息，同时清除用户缓存。
      */
     @Override
     public Result<Object> updateInfo(UserUpdateDTO dto) {
@@ -258,10 +330,20 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         user.setUpdateTime(LocalDateTime.now());
         updateById(user);
         invalidateHotAuthorsCache();
+        invalidateUserCache(uid);
 
         Map<String, Object> data = new HashMap<>();
         data.put("user", toUserVO(user));
         return Result.ok(data);
+    }
+
+    /**
+     * 清除指定用户的所有相关缓存。
+     */
+    private void invalidateUserCache(Long userId) {
+        if (userId == null) return;
+        stringRedisTemplate.delete(CACHE_USER_INFO + userId);
+        stringRedisTemplate.delete(CACHE_USER_PROFILE + userId);
     }
 
     /**
@@ -273,7 +355,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         User user = getById(uid);
         if (user == null) return Result.error(404, "用户不存在");
 
-        List<VipCouponOptionVO> coupons = loadVipCoupons(uid);
+        List<VipCouponOptionVO> coupons = listDiscountCouponsForViewer(uid);
         Map<String, Object> data = new HashMap<>();
         data.put("isVip", Boolean.TRUE.equals(user.getVipStatus()));
         data.put("basePrice", VIP_PRICE);
@@ -281,10 +363,19 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         return Result.ok(data);
     }
 
+    @Override
+    public List<VipCouponOptionVO> listDiscountCouponsForViewer(Long userId) {
+        if (userId == null) {
+            return List.of();
+        }
+        return loadVipCoupons(userId);
+    }
+
     /**
      * 支付并升级为 VIP（模拟支付成功，可选使用优惠券）。
      */
     @Override
+    @Transactional
     public Result<Object> upgradeVip(VipUpgradeDTO dto) {
         Long uid = StpUtil.getLoginIdAsLong();
         User user = getById(uid);
@@ -302,7 +393,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         BigDecimal discountAmount = BigDecimal.ZERO;
         boolean couponApplied = false;
         if (selectedVoucherId != null) {
-            List<VipCouponOptionVO> coupons = loadVipCoupons(uid);
+            List<VipCouponOptionVO> coupons = listDiscountCouponsForViewer(uid);
             VipCouponOptionVO selected = coupons.stream()
                     .filter(c -> Objects.equals(c.getVoucherId(), selectedVoucherId))
                     .findFirst()
@@ -321,7 +412,11 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         BigDecimal paidAmount = VIP_PRICE.subtract(discountAmount).max(BigDecimal.ZERO);
         user.setVipStatus(true);
         user.setUpdateTime(LocalDateTime.now());
-        updateById(user);
+        boolean updated = updateById(user);
+        if (!updated) {
+            throw new IllegalStateException("VIP开通失败，请稍后重试");
+        }
+        invalidateUserCache(uid);
 
         Map<String, Object> data = new HashMap<>();
         data.put("paidAmount", paidAmount);
@@ -475,10 +570,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
      * 失效热门作者榜缓存（作者昵称/头像/简介/VIP变更后触发）。
      */
     private void invalidateHotAuthorsCache() {
-        Set<String> keys = stringRedisTemplate.keys(CACHE_HOT_AUTHORS + "*");
-        if (keys != null && !keys.isEmpty()) {
-            stringRedisTemplate.delete(keys);
-        }
+        redisKeyCleaner.deleteByPattern(CACHE_HOT_AUTHORS + "*");
     }
 
 }

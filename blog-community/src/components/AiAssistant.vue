@@ -175,6 +175,10 @@ async function send() {
   }
   const text = input.value.trim()
   if (!text || sending.value) return
+  if (text.length > 500) {
+    ElMessage.warning('问题请控制在 500 字以内')
+    return
+  }
   input.value = ''
   state.messages.push({ role: 'user', content: text })
   const aiMsg = { role: 'assistant', content: '' }
@@ -197,38 +201,24 @@ async function send() {
       headers,
       body: JSON.stringify(payload),
     })
+    if (resp.status === 401) {
+      user.logout()
+      const redirect = route.fullPath && route.fullPath !== '/login' ? route.fullPath : '/'
+      if (router.currentRoute.value.path !== '/login') {
+        router.replace({ path: '/login', query: { redirect } })
+      }
+      throw new Error('登录已过期，请重新登录')
+    }
     if (!resp.ok || !resp.body) throw new Error('AI服务暂不可用')
-
     const reader = resp.body.getReader()
     const decoder = new TextDecoder('utf-8')
-    let buffer = ''
 
     while (true) {
       const { done, value } = await reader.read()
       if (done) break
-      buffer += decoder.decode(value, { stream: true })
-
-      let idx
-      while ((idx = buffer.indexOf('\n\n')) >= 0) {
-        const block = buffer.slice(0, idx)
-        buffer = buffer.slice(idx + 2)
-        const lines = block.split('\n')
-        let event = ''
-        let data = ''
-        for (const line of lines) {
-          if (line.startsWith('event:')) event = line.slice(6).trim()
-          if (line.startsWith('data:')) data += line.slice(5)
-        }
-        if (event === 'chunk') {
-          aiMsg.content += data
-          await nextTick()
-          scrollToBottom()
-        } else if (event === 'error') {
-          throw new Error(data || 'AI服务暂不可用')
-        } else if (event === 'done') {
-          break
-        }
-      }
+      aiMsg.content += decoder.decode(value, { stream: true })
+      await nextTick()
+      scrollToBottom()
     }
 
     if (!aiMsg.content.trim()) {

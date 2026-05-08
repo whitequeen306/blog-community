@@ -165,16 +165,19 @@ a {
   border-radius: var(--radius-pill);
 }
 
-/* layout helpers */
+/* layout helpers — 宽屏尽量铺满视口，仅保留窄边距 */
 .page {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: var(--space-5) var(--space-5) calc(96px + env(safe-area-inset-bottom, 0px));
+  box-sizing: border-box;
+  width: 100%;
+  max-width: min(1920px, calc(100vw - 32px));
+  margin-inline: auto;
+  padding: var(--space-4) clamp(12px, 2.8vw, 28px) calc(88px + env(safe-area-inset-bottom, 0px));
 }
 
 @media (max-width: 520px) {
   .page {
-    padding: var(--space-4) var(--space-4) calc(96px + env(safe-area-inset-bottom, 0px));
+    max-width: calc(100vw - 16px);
+    padding: var(--space-4) var(--space-3) calc(92px + env(safe-area-inset-bottom, 0px));
   }
 }
 
@@ -182,8 +185,8 @@ a {
   font-family: var(--font-title);
   font-weight: 400;
   letter-spacing: 0.6px;
-  font-size: 34px;
-  margin: 12px 0 10px;
+  font-size: clamp(26px, 3.2vw, 34px);
+  margin: 8px 0 8px;
 }
 
 .subtle {

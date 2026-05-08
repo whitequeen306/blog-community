@@ -21,6 +21,8 @@ Blog Community 后端服务。
 2. 确保 Java 17、MySQL、Redis 可用。
 3. 启动 `com.blog.BlogApplication`。
 
+若命令行出现 **`找不到或无法加载主类 com.blog.BlogApplication`**：说明 **尚未编译** 或 **工作目录不在后端模块**。请先在本目录执行 `mvn -DskipTests compile`，或使用本目录下的 `run-backend.ps1`；不要用仓库根目录 `D:\Blog` 直接 `java ... com.blog.BlogApplication`（classpath 指向的是后端 `target/classes`）。
+
 - 默认端口：`8084`
 - 统一响应结构：`Result<T> { code, message, data }`
 
@@ -115,8 +117,12 @@ Blog Community 后端服务。
    - 说明：当前用户已购买文章列表。
    - 鉴权：需要登录
 
-9. `POST /api/article/purchase/{id}`
-   - 说明：购买单篇 VIP 文章阅读权限。
+9. `GET /api/article/purchase/options/{id}`
+   - 说明：单篇购买前查询本篇价格、标题及当前用户可用优惠券列表（与 VIP 开通页同源秒杀券）。
+   - 鉴权：需要登录
+
+10. `POST /api/article/purchase/{id}`
+   - 说明：确认支付并购买单篇 VIP 文章阅读权限（模拟支付）；请求体可选 `ArticlePurchaseDTO`：`{ "voucherId": <秒杀券ID> }`，不传则按原价。
    - 鉴权：需要登录
 
 ### 3) 分类模块 `/api/category`
@@ -158,8 +164,8 @@ Blog Community 后端服务。
 
 ### 8) AI 聊天模块 `/api/chat`
 
-1. `POST /api/chat/stream`（`text/event-stream`）
-   - 说明：流式聊天输出（SSE）。
+1. `POST /api/chat/stream`（`application/json`）
+   - 说明：流式聊天文本输出（分片文本流）。
    - 请求体：`ChatStreamDTO`（可空）
    - 鉴权：Controller 内强制登录
 

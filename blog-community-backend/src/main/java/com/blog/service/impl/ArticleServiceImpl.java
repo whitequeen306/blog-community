@@ -7,12 +7,14 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.metadata.IPage;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.blog.dto.ArticlePurchaseDTO;
 import com.blog.dto.ArticlePublishDTO;
 import com.blog.dto.PageResult;
 import com.blog.dto.Result;
 import com.blog.dto.vo.ArticleCardVO;
 import com.blog.dto.vo.ArticleDetailVO;
 import com.blog.dto.vo.ArticlePurchaseRecordVO;
+import com.blog.dto.vo.VipCouponOptionVO;
 import com.blog.entity.Article;
 import com.blog.entity.Category;
 import com.blog.entity.User;
@@ -20,15 +22,21 @@ import com.blog.mapper.ArticleMapper;
 import com.blog.mapper.ArticlePurchaseMapper;
 import com.blog.mapper.CategoryMapper;
 import com.blog.mapper.UserMapper;
+import com.blog.mapper.VoucherOrderMapper;
 import com.blog.service.ArticleService;
 import com.blog.service.FollowService;
+import com.blog.service.IUserService;
 import com.blog.utils.RedisCacheClient;
 import com.blog.utils.RedisIdWorker;
+import com.blog.utils.RedisKeyCleaner;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.interceptor.TransactionAspectSupport;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
@@ -42,6 +50,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_DETAIL;
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_LIST;
+import static com.blog.constants.RedisKeyConstants.CACHE_USER_TOTAL_LIKES;
 import static com.blog.constants.RedisKeyConstants.LOCK_ARTICLE_DETAIL;
 import static com.blog.constants.RedisKeyConstants.SET_ARTICLE_LIKED;
 import static com.blog.constants.RedisKeyConstants.SET_ARTICLE_READ_USERS;
@@ -57,9 +66,12 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
     private final UserMapper userMapper;
     private final CategoryMapper categoryMapper;
     private final FollowService followService;
+    private final IUserService userService;
+    private final VoucherOrderMapper voucherOrderMapper;
     private final RedisIdWorker idWorker;
     private final RedisCacheClient cache;
     private final StringRedisTemplate redis;
+    private final RedisKeyCleaner redisKeyCleaner;
 
     /**
      * 发布文章并失效相关缓存。
@@ -560,10 +572,7 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
      * 失效首页文章列表缓存。
      */
     private void invalidateArticleListCache() {
-        Set<String> keys = redis.keys(CACHE_ARTICLE_LIST + "*");
-        if (keys != null && !keys.isEmpty()) {
-            redis.delete(keys);
-        }
+        redisKeyCleaner.deleteByPattern(CACHE_ARTICLE_LIST + "*");
     }
 
     /**
@@ -604,22 +613,74 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
         if (added == null || added <= 0) {
             return false;
         }
-        lambdaUpdate()
+        boolean updated = lambdaUpdate()
                 .eq(Article::getId, articleId)
                 .eq(Article::getIsDeleted, 0)
                 .setSql("read_count = IFNULL(read_count, 0) + 1")
                 .update();
+        if (!updated) {
+            redis.opsForSet().remove(readUserKey, viewerId.toString());
+            return false;
+        }
         return true;
     }
 
     /**
-     * 购买 VIP 文章单篇阅读权限。
+     * 单篇购买前：价格与可用优惠券。
+     */
+    @Override
+    public Result<Object> purchaseOptions(Long articleId) {
+        Long viewerId = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
+        if (articleId == null) {
+            return Result.error(400, "参数错误");
+        }
+        Article article = articleMapper.selectById(articleId);
+        if (article == null || (article.getIsDeleted() != null && article.getIsDeleted() == 1)) {
+            return Result.error(404, "文章不存在");
+        }
+        if (!isVipArticle(article)) {
+            return Result.fail("普通文章无需购买");
+        }
+        Map<String, Object> data = new HashMap<>();
+        data.put("articleId", articleId);
+        data.put("articleTitle", StrUtil.blankToDefault(article.getTitle(), "未命名文章"));
+        data.put("basePrice", normalizeVipPrice(article.getPrice()));
+        if (Objects.equals(article.getUserId(), viewerId)) {
+            data.put("needNotPay", true);
+            data.put("reason", "own");
+            data.put("alreadyPurchased", false);
+            data.put("coupons", List.of());
+            return Result.ok(data);
+        }
+        if (isVipViewer(viewerId)) {
+            data.put("needNotPay", true);
+            data.put("reason", "vip");
+            data.put("alreadyPurchased", false);
+            data.put("coupons", List.of());
+            return Result.ok(data);
+        }
+        if (hasPurchased(viewerId, articleId)) {
+            data.put("alreadyPurchased", true);
+            data.put("needNotPay", false);
+            data.put("coupons", List.of());
+            return Result.ok(data);
+        }
+        data.put("alreadyPurchased", false);
+        data.put("needNotPay", false);
+        data.put("coupons", userService.listDiscountCouponsForViewer(viewerId));
+        return Result.ok(data);
+    }
+
+    /**
+     * 购买 VIP 文章单篇阅读权限（可选秒杀券抵扣）。
      */
     @Override
     @Transactional
-    public Result<Object> purchase(Long articleId) {
+    public Result<Object> purchase(Long articleId, ArticlePurchaseDTO dto) {
         Long viewerId = Long.valueOf(String.valueOf(StpUtil.getLoginId()));
-        if (articleId == null) return Result.fail("文章不存在");
+        if (articleId == null) {
+            return Result.fail("文章不存在");
+        }
         Article article = articleMapper.selectById(articleId);
         if (article == null || (article.getIsDeleted() != null && article.getIsDeleted() == 1)) {
             return Result.error(404, "文章不存在");
@@ -628,23 +689,65 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
             return Result.fail("普通文章无需购买");
         }
         if (Objects.equals(article.getUserId(), viewerId)) {
-            return Result.ok(Map.of("purchased", true, "price", 0));
+            return Result.ok(buildPurchaseResult(0, 0, 0, false, true));
         }
         if (isVipViewer(viewerId)) {
-            return Result.ok(Map.of("purchased", true, "price", 0));
+            return Result.ok(buildPurchaseResult(0, 0, 0, false, true));
+        }
+        if (hasPurchased(viewerId, articleId)) {
+            return Result.ok(buildPurchaseResult(0, normalizeVipPrice(article.getPrice()), 0, false, true));
         }
 
-        Integer price = normalizeVipPrice(article.getPrice());
+        int basePrice = normalizeVipPrice(article.getPrice());
+        Long voucherId = dto == null ? null : dto.getVoucherId();
+        int discountInt = 0;
+        boolean couponApplied = false;
+        if (voucherId != null) {
+            List<VipCouponOptionVO> coupons = userService.listDiscountCouponsForViewer(viewerId);
+            VipCouponOptionVO selected = coupons.stream()
+                    .filter(c -> Objects.equals(c.getVoucherId(), voucherId))
+                    .findFirst()
+                    .orElse(null);
+            if (selected == null) {
+                return Result.error(400, "优惠券不可用");
+            }
+            BigDecimal d = selected.getDiscountAmount() == null ? BigDecimal.ZERO : selected.getDiscountAmount();
+            discountInt = Math.min(basePrice, Math.max(0, d.setScale(0, RoundingMode.DOWN).intValue()));
+            int consumed = voucherOrderMapper.consumeOneByUserAndVoucher(viewerId, voucherId);
+            if (consumed <= 0) {
+                return Result.error(400, "优惠券已失效或已被使用");
+            }
+            couponApplied = true;
+        }
+        int paidAmount = Math.max(0, basePrice - discountInt);
         int affected = articlePurchaseMapper.insertIgnore(
                 idWorker.nextId("article_purchase"),
                 viewerId,
                 articleId,
-                price
+                paidAmount
         );
+        if (affected <= 0) {
+            if (couponApplied) {
+                TransactionAspectSupport.currentTransactionStatus().setRollbackOnly();
+            }
+            return Result.ok(buildPurchaseResult(0, basePrice, 0, false, true));
+        }
         if (affected > 0) {
             redis.delete(CACHE_ARTICLE_DETAIL + articleId);
         }
-        return Result.ok(Map.of("purchased", true, "price", price));
+        return Result.ok(buildPurchaseResult(paidAmount, basePrice, discountInt, couponApplied, true));
+    }
+
+    private Map<String, Object> buildPurchaseResult(int paidAmount, int basePrice, int discountInt,
+                                                    boolean couponApplied, boolean purchased) {
+        Map<String, Object> m = new HashMap<>();
+        m.put("purchased", purchased);
+        m.put("paidAmount", paidAmount);
+        m.put("basePrice", basePrice);
+        m.put("discountAmount", discountInt);
+        m.put("couponApplied", couponApplied);
+        m.put("price", paidAmount);
+        return m;
     }
 
     /**
@@ -665,11 +768,27 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
     }
 
     /**
-     * 汇总指定作者文章总点赞数。
+     * 汇总指定作者文章总点赞数（带5分钟缓存）。
+     * 注意：此缓存会在用户点赞/取消点赞时通过{@link LikeServiceImpl}失效。
      */
     @Override
     public Integer sumLikeCountByUserId(Long userId) {
         if (userId == null) return 0;
+        String cacheKey = CACHE_USER_TOTAL_LIKES + userId;
+        Integer cached = cache.queryWithPassThrough(
+                cacheKey,
+                Integer.class,
+                Duration.ofMinutes(5),
+                Duration.ofMinutes(30),
+                (v) -> calculateTotalLikesFromDb(userId)
+        );
+        return cached == null ? 0 : cached;
+    }
+
+    /**
+     * 从数据库计算用户获赞总数。
+     */
+    private Integer calculateTotalLikesFromDb(Long userId) {
         return lambdaQuery()
                 .eq(Article::getUserId, userId)
                 .eq(Article::getIsDeleted, 0)

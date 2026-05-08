@@ -3,6 +3,7 @@ package com.blog.config;
 import cn.dev33.satoken.exception.NotLoginException;
 import com.blog.dto.Result;
 import jakarta.validation.ConstraintViolationException;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -10,6 +11,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.http.ResponseEntity;
 
 @RestControllerAdvice
+@Slf4j
 public class GlobalExceptionHandler {
     /**
      * 统一处理未登录异常，返回 401。
@@ -43,6 +45,7 @@ public class GlobalExceptionHandler {
      */
     @ExceptionHandler(Exception.class)
     public Result<Void> ex(Exception e) {
-        return Result.error(500, e.getMessage());
+        log.error("Unhandled server exception", e);
+        return Result.error(500, "服务器开小差了，请稍后重试");
     }
 }

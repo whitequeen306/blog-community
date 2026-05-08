@@ -18,4 +18,13 @@ public class RedisKeyConstants {
     public static final String SECKILL_BEGIN = "seckill:begin:"; // voucherId -> millis
     public static final String SECKILL_END = "seckill:end:"; // voucherId -> millis
     public static final String STREAM_SECKILL_ORDERS = "stream:seckill:orders";
+
+    // User module cache keys
+    public static final String CACHE_USER_INFO = "cache:user:info:";           // userId -> UserVO
+    public static final String CACHE_USER_PROFILE = "cache:user:profile:";     // userId -> ProfileVO (with isFollowing)
+    public static final String CACHE_USER_TOTAL_LIKES = "cache:user:total-likes:"; // userId -> Integer
+
+    // Follow/Fans count cache keys
+    public static final String CACHE_FOLLOW_COUNT = "cache:follow:count:";     // userId -> Integer
+    public static final String CACHE_FANS_COUNT = "cache:fans:count:";         // userId -> Integer
 }

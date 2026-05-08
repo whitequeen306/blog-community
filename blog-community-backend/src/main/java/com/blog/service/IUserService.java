@@ -8,7 +8,10 @@ import com.blog.dto.LoginDTO;
 import com.blog.dto.Result;
 import com.blog.dto.UserUpdateDTO;
 import com.blog.dto.VipUpgradeDTO;
+import com.blog.dto.vo.VipCouponOptionVO;
 import com.blog.entity.User;
+
+import java.util.List;
 
 public interface IUserService extends IService<User> {
     /**
@@ -55,6 +58,11 @@ public interface IUserService extends IService<User> {
      * 支付并升级为 VIP（可选使用优惠券）。
      */
     Result<Object> upgradeVip(VipUpgradeDTO dto);
+
+    /**
+     * 当前用户可用于抵扣的秒杀券列表（与 {@link #vipOptions()} 中 coupons 同源）。
+     */
+    List<VipCouponOptionVO> listDiscountCouponsForViewer(Long userId);
 
     /**
      * 查询指定用户关注列表。

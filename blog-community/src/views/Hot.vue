@@ -1,11 +1,12 @@
 <script setup>
-import { onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 
 import api, { shouldSilenceError } from '@/api'
 import { useUserStore } from '@/stores/user'
-import AuthorRankItem from '@/components/AuthorRankItem.vue'
+import FloatingSphereField from '@/components/FloatingSphereField.vue'
 import LoginModal from '@/components/LoginModal.vue'
+import { useRoute, useRouter } from 'vue-router'
 
 /**
  * 热门页（游客可访问）
@@ -18,6 +19,8 @@ import LoginModal from '@/components/LoginModal.vue'
  */
 
 const user = useUserStore()
+const route = useRoute()
+const router = useRouter()
 
 const state = reactive({
   loadingAuthors: false,
@@ -28,6 +31,26 @@ const state = reactive({
   buyLoadingId: 0,
   loaded: false,
   errorText: '',
+})
+
+function openAuthor(author) {
+  const uid = author?.userId ?? author?.user_id
+  if (!uid) return
+  router.push(`/user/${uid}`)
+}
+
+function readFansCount(row) {
+  if (!row || typeof row !== 'object') return 0
+  const raw = row.fansCount ?? row.fans_count ?? row.fans
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : 0
+}
+
+/** 漂浮区：在接口返回的榜单中按粉丝数取前 6（接口榜单按文章总赞排序，此处再按粉丝筛 TOP6） */
+const floatingAuthors = computed(() => {
+  const list = Array.isArray(state.authors) ? [...state.authors] : []
+  list.sort((a, b) => readFansCount(b) - readFansCount(a))
+  return list.slice(0, 6)
 })
 
 const showLogin = ref(false)
@@ -157,6 +180,14 @@ onMounted(async () => {
   timer = setInterval(() => {
     nowTs.value = Date.now()
   }, 1000)
+
+  // Optional deep-link from homepage.
+  const section = typeof route.query.section === 'string' ? route.query.section : ''
+  if (section === 'seckill') {
+    await nextTick()
+    const el = document.getElementById('seckill')
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'start' })
+  }
 })
 
 onBeforeUnmount(() => {
@@ -177,23 +208,73 @@ onBeforeUnmount(() => {
       </div>
     </header>
 
-    <section class="paper-card block rise-in">
+    <FloatingSphereField
+      v-if="state.loaded && floatingAuthors.length"
+      class="rise-in"
+      title="当前热门作者"
+      kicker="HOT"
+      subtitle="粉丝数 TOP6 漂浮（面积按粉丝数）"
+      :items="floatingAuthors"
+      :getKey="(u) => u.userId"
+      :getMetric="readFansCount"
+      :minSize="96"
+      :maxSize="220"
+      :maxItems="6"
+      @select="openAuthor"
+      @centerClick="() => {}"
+    >
+      <template #node="{ item, metric, idx, t }">
+        <div class="float-author">
+          <img v-if="item.avatar" class="avatar" :src="item.avatar" alt="" loading="lazy" decoding="async" />
+          <div v-else class="avatar fallback" aria-hidden="true">A</div>
+
+          <div class="name">
+            <span v-if="idx === 0" class="crown" aria-label="No.1" title="No.1">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path
+                  d="M4 19h16v2H4v-2zm0-9l4 3 4-7 4 7 4-3v7H4v-7z"
+                  fill="currentColor"
+                />
+              </svg>
+            </span>
+            <span v-else-if="idx === 1" class="crown silver" aria-label="No.2" title="No.2">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+                <path
+                  d="M4 19h16v2H4v-2zm0-9l4 3 4-7 4 7 4-3v7H4v-7z"
+                  fill="currentColor"
+                />
+              </svg>
+            </span>
+            {{ item.nickname || '作者' }}
+          </div>
+
+          <div class="nums">
+            <span class="fans">粉丝 {{ readFansCount(item) }}</span>
+            <span v-if="item.vipStatus" class="vip">VIP</span>
+          </div>
+
+          <button
+            type="button"
+            class="follow"
+            :class="{ on: item.following }"
+            :disabled="state.followLoadingId === item.userId"
+            @click.stop="toggleFollow(item)"
+          >
+            {{ item.following ? '已关注' : '关注' }}
+          </button>
+
+          <div class="glow" :style="{ opacity: String(0.14 + 0.26 * t) }" aria-hidden="true" />
+        </div>
+      </template>
+    </FloatingSphereField>
+
+    <section v-else class="paper-card block rise-in">
       <div class="block-head">
         <div class="h">热门作者榜</div>
         <div class="cap">TOP 10</div>
       </div>
-      <div class="list">
-        <AuthorRankItem
-          v-for="(a, idx) in state.authors"
-          :key="a.userId"
-          :author="a"
-          :rank="idx + 1"
-          :loading="state.followLoadingId === a.userId"
-          @follow="toggleFollow"
-        />
-      </div>
-      <div v-if="state.loaded && !state.loadingAuthors && !state.authors.length" class="empty">暂无热门作者数据</div>
       <div v-if="state.loadingAuthors" class="foot">加载中…</div>
+      <div v-else class="empty">暂无热门作者数据</div>
     </section>
 
     <section class="paper-card block rise-in delayed">
@@ -201,6 +282,8 @@ onBeforeUnmount(() => {
         <div class="h">限时秒杀</div>
         <div class="cap">FLASH</div>
       </div>
+
+      <div id="seckill" class="anchor" aria-hidden="true" />
 
       <div class="seckill">
         <div v-for="s in state.seckills" :key="s.voucherId" class="item">
@@ -279,6 +362,136 @@ onBeforeUnmount(() => {
 .block {
   padding: 16px;
   margin-bottom: 12px;
+}
+
+.float-author {
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  position: relative;
+}
+
+.float-author .avatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid rgba(239, 231, 214, 0.14);
+  background: rgba(0, 0, 0, 0.2);
+  object-fit: cover;
+  filter: saturate(0.92) contrast(1.02);
+}
+
+.float-author .avatar.fallback {
+  display: grid;
+  place-items: center;
+  font-family: var(--font-ui);
+  letter-spacing: 1px;
+  color: rgba(239, 231, 214, 0.6);
+}
+
+.float-author .name {
+  font-family: var(--font-title);
+  letter-spacing: 0.6px;
+  font-size: 16px;
+  line-height: 1.2;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.float-author .crown {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  margin-right: 6px;
+  color: rgba(242, 196, 109, 0.95);
+  background: rgba(242, 196, 109, 0.1);
+  border: 1px solid rgba(242, 196, 109, 0.28);
+  vertical-align: -3px;
+}
+
+.float-author .crown.silver {
+  color: rgba(239, 231, 214, 0.82);
+  background: rgba(239, 231, 214, 0.08);
+  border-color: rgba(239, 231, 214, 0.18);
+}
+
+.float-author .nums {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-ui);
+  letter-spacing: 0.6px;
+  font-size: 12px;
+  color: rgba(239, 231, 214, 0.62);
+  margin-top: auto;
+}
+
+.float-author .fans {
+  color: rgba(25, 179, 165, 0.9);
+}
+
+.float-author .vip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 196, 109, 0.32);
+  background: rgba(242, 196, 109, 0.12);
+  color: rgba(242, 196, 109, 0.95);
+}
+
+.float-author .follow {
+  margin-top: 10px;
+  flex: none;
+  min-height: 36px;
+  appearance: none;
+  border: 1px solid rgba(25, 179, 165, 0.48);
+  background: rgba(25, 179, 165, 0.14);
+  color: rgba(239, 231, 214, 0.9);
+  border-radius: var(--radius-pill);
+  padding: 8px 10px;
+  cursor: pointer;
+  font-family: var(--font-ui);
+  letter-spacing: 0.8px;
+  transition: transform var(--motion-fast) var(--motion-ease), background var(--motion-fast) var(--motion-ease),
+    border-color var(--motion-fast) var(--motion-ease);
+}
+
+.float-author .follow.on {
+  border-color: rgba(239, 231, 214, 0.22);
+  background: rgba(239, 231, 214, 0.06);
+}
+
+.float-author .follow:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.float-author .follow:hover:not(:disabled) {
+  transform: translateY(-1px);
+  background: rgba(25, 179, 165, 0.2);
+}
+
+.float-author .glow {
+  position: absolute;
+  inset: -40% -40%;
+  pointer-events: none;
+  background: radial-gradient(closest-side, rgba(239, 231, 214, 0.12), transparent 62%);
+  mix-blend-mode: screen;
+  transform: rotate(14deg) translateX(-8%);
+}
+
+.anchor {
+  position: relative;
+  top: -10px;
 }
 
 .delayed {

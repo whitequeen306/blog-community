@@ -1,5 +1,6 @@
 package com.blog.controller;
 
+import com.blog.dto.ArticlePurchaseDTO;
 import com.blog.dto.ArticlePublishDTO;
 import com.blog.dto.Result;
 import com.blog.service.ArticleService;
@@ -93,10 +94,18 @@ public class ArticleController {
     }
 
     /**
-     * 购买 VIP 文章单篇阅读权限。
+     * 单篇购买前：展示价格与可用优惠券。
+     */
+    @GetMapping("/purchase/options/{id}")
+    public Result<Object> purchaseOptions(@PathVariable Long id) {
+        return articleService.purchaseOptions(id);
+    }
+
+    /**
+     * 购买 VIP 文章单篇阅读权限（请求体可选 voucherId）。
      */
     @PostMapping("/purchase/{id}")
-    public Result<Object> purchase(@PathVariable Long id) {
-        return articleService.purchase(id);
+    public Result<Object> purchase(@PathVariable Long id, @RequestBody(required = false) ArticlePurchaseDTO dto) {
+        return articleService.purchase(id, dto == null ? new ArticlePurchaseDTO() : dto);
     }
 }
