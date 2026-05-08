@@ -14,8 +14,8 @@
 - 根目录：`blog-community`
 - 技术栈：Vue 3 + Vite + Pinia + Vue Router + Element Plus + Axios + Sass + Marked + highlight.js
 - 关键目录：
-  - `blog-community/src/views`：页面级文件（首页、详情、热门、发布、个人中心等）
-  - `blog-community/src/components`：通用组件（文章卡片、登录弹窗、底部导航等）
+  - `blog-community/src/views`：页面（首页、详情、热门、关注、发布、登录、个人中心、他人主页等）
+  - `blog-community/src/components`：通用组件（文章卡片、登录弹窗、底部导航、Markdown 编辑器、AI 助手等；首页/热门另有漂浮热点展示组件）
   - `blog-community/src/api`：请求封装与拦截器
   - `blog-community/src/stores`：用户状态（token、VIP 状态等）
   - `blog-community/src/router`：路由与登录守卫
@@ -38,10 +38,10 @@
 
 ### 启动后端
 
-1. 打开 `blog-community-backend`（Maven 工程）
-2. 配置 `application.yml` 中 MySQL、Redis
-3. 启动 `com.blog.BlogApplication`
-4. 默认端口：`8084`
+1. 打开 `blog-community-backend`（Maven 工程）。
+2. 配置运行环境变量（与 `src/main/resources/application.yml` 对应），至少需要：`MYSQL_PASSWORD`、`REDIS_PASSWORD`、`JWT_SECRET_KEY`；若使用 AI 助手还需 `AI_API_KEY`。可选：`MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USERNAME`、`REDIS_HOST`、`REDIS_PORT`、`AI_BASE_URL`、`AI_MODEL`。
+3. 在本目录执行 `mvn -DskipTests compile` 后，启动 `com.blog.BlogApplication`（勿在仓库根目录直接 `java` 运行主类）。
+4. 默认端口：`8084`。
 
 ### 启动前端
 

@@ -24,8 +24,8 @@ Blog Community 前端应用，基于 Vue 3 + Vite 构建。
 
 ## 目录说明
 
-- `src/views`：页面（首页、详情、登录、发布、个人中心、他人主页等）
-- `src/components`：通用组件（文章卡片、登录弹窗、底部导航、Markdown 编辑器、AI 助手）
+- `src/views`：页面（首页、详情、热门、关注、登录、发布、个人中心、他人主页等）
+- `src/components`：通用组件（文章卡片、登录弹窗、底部导航、Markdown 编辑器、AI 助手；首页/热门所用漂浮展示组件亦在此）
 - `src/router`：路由与登录守卫
 - `src/stores`：Pinia 状态（用户登录态等）
 - `src/api`：Axios 封装、鉴权头注入、401 统一处理
