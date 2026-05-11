@@ -7,6 +7,7 @@ import {
   Plus,
   TrendCharts,
   User,
+  Reading,
 } from '@element-plus/icons-vue'
 
 import { useUserStore } from '@/stores/user'
@@ -27,7 +28,7 @@ const active = computed(() => {
 })
 
 function go(path) {
-  const needLogin = ['/following', '/publish', '/profile']
+  const needLogin = ['/following', '/publish', '/profile', '/practice-room']
   if (needLogin.includes(path) && !user.isLogin) {
     router.push({ path: '/login', query: { redirect: path } })
     return
@@ -52,6 +53,11 @@ function go(path) {
       <span class="ring" aria-hidden="true" />
       <el-icon class="plus"><Plus /></el-icon>
       <span class="sr">发布</span>
+    </button>
+
+    <button class="tab" :class="{ on: active === '/practice-room' }" @click="go('/practice-room')" type="button">
+      <el-icon><Reading /></el-icon>
+      <span>练习室</span>
     </button>
 
     <button class="tab" :class="{ on: active === '/hot' }" @click="go('/hot')" type="button">
@@ -87,7 +93,7 @@ function go(path) {
   width: min(760px, calc(100vw - 20px));
   height: 66px;
   display: grid;
-  grid-template-columns: 1fr 1fr 90px 1fr 1fr;
+  grid-template-columns: 1fr 1fr 90px 1fr 1fr 1fr;
   align-items: center;
   gap: 8px;
   padding: 10px 12px;
@@ -179,7 +185,7 @@ function go(path) {
 @media (max-width: 520px) {
   .bottom {
     height: 64px;
-    grid-template-columns: 1fr 1fr 78px 1fr 1fr;
+    grid-template-columns: 1fr 1fr 78px 1fr 1fr 1fr;
   }
   .fab {
     width: 70px;

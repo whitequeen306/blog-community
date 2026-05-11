@@ -34,6 +34,12 @@ const routes = [
     component: () => import('@/views/Profile.vue'),
     meta: { requiresAuth: true },
   },
+  {
+    path: '/practice-room',
+    name: 'practiceRoom',
+    component: () => import('@/views/PracticeRoom.vue'),
+    meta: { requiresAuth: true },
+  },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]
 

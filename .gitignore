@@ -4,3 +4,4 @@
 # IDE / local tooling (do not commit)
 .idea/
 .specstory/
+.cursor/

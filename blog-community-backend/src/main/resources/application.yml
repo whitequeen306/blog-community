@@ -9,6 +9,11 @@ spring:
     ansi:
       enabled: ALWAYS
 
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
+
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
     url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:blog_community}?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf-8
@@ -37,6 +42,24 @@ spring:
           model: ${AI_MODEL:qwen-plus}
           temperature: 0.3
           max-tokens: 512
+      embedding:
+        options:
+          model: ${AI_EMBEDDING_MODEL:text-embedding-v3}
+      # 预留：重排序模型位（你后续自行接入实现）
+      # rerank:
+      #   options:
+      #     model: ${AI_RERANK_MODEL:}
+    vectorstore:
+      milvus:
+        client:
+          host: ${MILVUS_HOST:localhost}
+          port: ${MILVUS_PORT:19530}
+        database-name: ${MILVUS_DATABASE:default}
+        collection-name: ${MILVUS_COLLECTION:practice_global_chunks}
+        initialize-schema: true
+        index-type: HNSW
+        metric-type: COSINE
+        embedding-dimension: ${MILVUS_DIMENSION:1536}
 
 mybatis-plus:
   global-config:
@@ -57,7 +80,20 @@ sa-token:
   is-log: false
   token-prefix: "Bearer"
 
+
+
 logging:
   level:
     root: info
     com.blog: info
+
+minio:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    access-key: ${MINIO_ACCESS_KEY:minioadmin}
+    secret-key: ${MINIO_SECRET_KEY:minioadmin}
+    bucket-name: ${MINIO_BUCKET_NAME:blog-community}
+
+app:
+  ai:
+    connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:15000}
+    read-timeout-ms: ${AI_READ_TIMEOUT_MS:120000}

@@ -22,6 +22,14 @@ public class ChatClientConfig {
             2) 如果工具未返回有效结果，必须明确回复“当前无法获取实时数据，请稍后重试”，禁止猜测。
             回答尽量短句，优先给结论，再给必要说明。
             """;
+    private static final String PRACTICE_SYSTEM_PROMPT = """
+            你是“AI练习室”专用出题助手，只负责按要求生成题目。
+            规则：
+            1) 只输出题目，不输出答案和解析；
+            2) 严格遵守题量、题型、难度要求；
+            3) 仅输出合法 JSON，不输出解释性文字；
+            4) 语料不足时可围绕主题补全，但不要伪造来源。
+            """;
 
     /** 主 ChatClient：挂系统提示、日志与记忆 Advisor，并注册工具。 */
     @Bean
@@ -35,6 +43,18 @@ public class ChatClientConfig {
                 .defaultSystem(SYSTEM_PROMPT)
                 .defaultAdvisors(simpleLoggerAdvisor, chatMemoryAdvisor)
                 .defaultTools(chatTools)
+                .build();
+    }
+
+    /** AI练习室专用 ChatClient（独立 Prompt，不挂工具与记忆）。 */
+    @Bean
+    public ChatClient practiceQuestionChatClient(
+            ChatClient.Builder builder,
+            SimpleLoggerAdvisor simpleLoggerAdvisor
+    ) {
+        return builder
+                .defaultSystem(PRACTICE_SYSTEM_PROMPT)
+                .defaultAdvisors(simpleLoggerAdvisor)
                 .build();
     }
 

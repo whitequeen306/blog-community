@@ -4,6 +4,7 @@ import cn.dev33.satoken.exception.NotLoginException;
 import com.blog.dto.Result;
 import jakarta.validation.ConstraintViolationException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -38,6 +39,14 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(ConstraintViolationException.class)
     public Result<Void> constraintViolation(ConstraintViolationException e) {
         return Result.error(400, e.getMessage());
+    }
+
+    /**
+     * 处理上传文件大小超限异常。
+     */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public Result<Void> maxUploadSizeExceeded(MaxUploadSizeExceededException e) {
+        return Result.error(400, "上传文件过大，请上传不超过 20MB 的文件");
     }
 
     /**
