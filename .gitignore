@@ -1,7 +1,15 @@
 /.vscode/launch.json
+.env
 /blog-community-backend/target/
-
+/.cursor
 # IDE / local tooling (do not commit)
 .idea/
 .specstory/
 .cursor/
+
+# Agent / local CLI temp artifacts (do not commit)
+.tmp-*.json
+.tmp-*.txt
+
+# Local IDE classpath dump
+blog-community-backend/cp.txt

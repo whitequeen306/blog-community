@@ -1,5 +1,6 @@
 package com.blog.service.impl.practice;
 
+import cn.hutool.core.util.StrUtil;
 import com.blog.dto.vo.practice.PracticeQuestionVO;
 import org.springframework.stereotype.Component;
 
@@ -16,7 +17,7 @@ public class PracticePaperRenderer {
         sb.append("- 题量：").append(questions.size()).append("\n\n");
         int no = 1;
         for (PracticeQuestionVO q : questions) {
-            sb.append(no).append(". [").append(q.getType()).append("] ").append(q.getStem()).append('\n');
+            sb.append(no).append(". [").append(PracticePromptBuilder.typeLabelCn(StrUtil.blankToDefault(q.getType(), ""))).append("] ").append(q.getStem()).append('\n');
             if (q.getOptions() != null && !q.getOptions().isEmpty()) {
                 for (String op : q.getOptions()) {
                     sb.append("   - ").append(op).append('\n');

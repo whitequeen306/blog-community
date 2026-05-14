@@ -10,9 +10,10 @@ import { useUserStore } from '@/stores/user'
  * - 响应拦截：401 时清除 token 并跳转登录页
  */
 
+/** 默认超时；单次 AI 出题等长请求请在调用处覆盖 timeout */
 const api = axios.create({
   baseURL: '/api',
-  timeout: 12_000,
+  timeout: 60_000,
 })
 
 export function shouldSilenceError(error) {

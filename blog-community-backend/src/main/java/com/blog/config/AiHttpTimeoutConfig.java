@@ -13,7 +13,7 @@ public class AiHttpTimeoutConfig {
     @Value("${app.ai.connect-timeout-ms:15000}")
     private int connectTimeoutMs;
 
-    @Value("${app.ai.read-timeout-ms:120000}")
+    @Value("${app.ai.read-timeout-ms:600000}")
     private int readTimeoutMs;
 
     /**

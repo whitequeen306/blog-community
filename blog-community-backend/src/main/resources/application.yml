@@ -5,10 +5,6 @@ spring:
   application:
     name: blog-community-backend
 
-  output:
-    ansi:
-      enabled: ALWAYS
-
   servlet:
     multipart:
       max-file-size: 20MB
@@ -29,37 +25,19 @@ spring:
         pool:
           max-active: 8
           max-idle: 8
-          min-idle: 0
 
-  # Spring AI（OpenAI 兼容接口，如阿里云 DashScope）
+  # DashScope：api-key/base-url 勿写成 .../compatible-mode（否则 chat 会 404）
   ai:
-    openai:
-      api-key: ${AI_API_KEY}
-      # Spring AI 会自动补 /v1/chat/completions，因此这里不要再带 /v1
-      base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode}
+    dashscope:
+      api-key: ${AI_API_KEY:}
+      base-url: ${AI_BASE_URL:https://dashscope.aliyuncs.com}
+      embedding-model: ${AI_EMBEDDING_MODEL:text-embedding-v3}
+      rerank-model: ${AI_RERANK_MODEL:gte-rerank-v2}
       chat:
         options:
-          model: ${AI_MODEL:qwen-plus}
-          temperature: 0.3
-          max-tokens: 512
-      embedding:
-        options:
-          model: ${AI_EMBEDDING_MODEL:text-embedding-v3}
-      # 预留：重排序模型位（你后续自行接入实现）
-      # rerank:
-      #   options:
-      #     model: ${AI_RERANK_MODEL:}
-    vectorstore:
-      milvus:
-        client:
-          host: ${MILVUS_HOST:localhost}
-          port: ${MILVUS_PORT:19530}
-        database-name: ${MILVUS_DATABASE:default}
-        collection-name: ${MILVUS_COLLECTION:practice_global_chunks}
-        initialize-schema: true
-        index-type: HNSW
-        metric-type: COSINE
-        embedding-dimension: ${MILVUS_DIMENSION:1536}
+          model: ${AI_MODEL_PRACTICE_DEFAULT:qwen-plus}
+          temperature: ${AI_PRACTICE_TEMP:0.35}
+          max-tokens: ${AI_PRACTICE_MAX_TOKENS:8192}
 
 mybatis-plus:
   global-config:
@@ -80,20 +58,20 @@ sa-token:
   is-log: false
   token-prefix: "Bearer"
 
-
-
-logging:
-  level:
-    root: info
-    com.blog: info
-
 minio:
-    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
-    access-key: ${MINIO_ACCESS_KEY:minioadmin}
-    secret-key: ${MINIO_SECRET_KEY:minioadmin}
-    bucket-name: ${MINIO_BUCKET_NAME:blog-community}
+  endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+  access-key: ${MINIO_ACCESS_KEY:minioadmin}
+  secret-key: ${MINIO_SECRET_KEY:minioadmin}
+  bucket-name: ${MINIO_BUCKET_NAME:blog-community}
 
+# Milvus：其余检索参数在 RagMilvusProperties / RagRetrievalProperties 的 Java 默认值中，可用 APP_RAG_* 环境变量覆盖。
 app:
-  ai:
-    connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:15000}
-    read-timeout-ms: ${AI_READ_TIMEOUT_MS:120000}
+  rag:
+    milvus:
+      enabled: ${MILVUS_ENABLED:true}
+      host: ${MILVUS_HOST:localhost}
+      port: ${MILVUS_PORT:19530}
+      token: ${MILVUS_TOKEN:}
+      uri: ${MILVUS_URI:}
+      collection-name: ${MILVUS_ASSISTANT_COLLECTION:assistant_rag_chunks}
+      vector-dim: ${MILVUS_VECTOR_DIM:1024}

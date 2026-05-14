@@ -16,8 +16,11 @@ public final class PracticeConstants {
     public static final Set<String> SUPPORTED_DIFFICULTIES = Set.of(DIFFICULTY_EASY, DIFFICULTY_MEDIUM, DIFFICULTY_HARD);
 
     public static final String TYPE_CHOICE = "choice";
-    public static final String TYPE_JUDGE = "judge";
+
+    /** 选择题单题满分（由 Java 端机判，与模型无关；总卷面仅开放题由模型分配 maxScore）。 */
+    public static final int CHOICE_QUESTION_MAX_SCORE = 10;
+    public static final String TYPE_SCENARIO = "scenario";
     public static final String TYPE_SHORT = "short";
-    public static final List<String> TYPE_PRIORITY = List.of(TYPE_CHOICE, TYPE_JUDGE, TYPE_SHORT);
-    public static final Set<String> SUPPORTED_TYPES = Set.of(TYPE_CHOICE, TYPE_JUDGE, TYPE_SHORT);
+    public static final List<String> TYPE_PRIORITY = List.of(TYPE_CHOICE, TYPE_SCENARIO, TYPE_SHORT);
+    public static final Set<String> SUPPORTED_TYPES = Set.of(TYPE_CHOICE, TYPE_SCENARIO, TYPE_SHORT);
 }

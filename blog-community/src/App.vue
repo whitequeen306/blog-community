@@ -3,11 +3,9 @@ import { computed } from 'vue'
 import { useRoute } from 'vue-router'
 
 import BottomNav from '@/components/BottomNav.vue'
-import AiAssistant from '@/components/AiAssistant.vue'
 
 const route = useRoute()
 const showBottomNav = computed(() => route.path !== '/login')
-const showAssistant = computed(() => route.path !== '/login')
 </script>
 
 <template>
@@ -16,7 +14,6 @@ const showAssistant = computed(() => route.path !== '/login')
     <div class="shell-glow right" aria-hidden="true" />
     <router-view />
     <BottomNav v-if="showBottomNav" />
-    <AiAssistant v-if="showAssistant" />
   </div>
 </template>
 

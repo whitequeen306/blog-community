@@ -7,6 +7,7 @@ import jakarta.validation.constraints.NotEmpty;
 import lombok.Data;
 
 import java.util.List;
+import java.util.Map;
 
 @Data
 public class PracticePaperGenerateDTO {
@@ -19,6 +20,12 @@ public class PracticePaperGenerateDTO {
 
     @NotEmpty(message = "请至少选择一种题型")
     private List<String> questionTypes;
+
+    /**
+     * 各题型数量（key：choice / scenario / short）。须覆盖已选题型且加和等于 questionCount。
+     * 不传或为空时，服务端按题型均分总题数。
+     */
+    private Map<String, Integer> typeCounts;
 
     @NotBlank(message = "请选择难度")
     private String difficulty;

@@ -24,11 +24,12 @@ const user = useUserStore()
 
 const active = computed(() => {
   if (route.path.startsWith('/article/')) return '/'
+  if (route.path === '/practice-mistakes') return '/practice-room'
   return route.path
 })
 
 function go(path) {
-  const needLogin = ['/following', '/publish', '/profile', '/practice-room']
+  const needLogin = ['/following', '/publish', '/profile', '/practice-room', '/practice-mistakes', '/assistant']
   if (needLogin.includes(path) && !user.isLogin) {
     router.push({ path: '/login', query: { redirect: path } })
     return

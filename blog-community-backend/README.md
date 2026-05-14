@@ -29,10 +29,10 @@ Blog Community 后端服务。
 | `MYSQL_PASSWORD` | MySQL 密码（必填） |
 | `REDIS_PASSWORD` | Redis 密码（若 Redis 未设密码可置空，视部署而定） |
 | `JWT_SECRET_KEY` | Sa-Token JWT 密钥（必填） |
-| `AI_API_KEY` | 阿里云 DashScope 等兼容 OpenAI 的 API Key（AI 助手必填） |
+| `AI_API_KEY` | 阿里云 DashScope 等兼容 OpenAI 的 API Key（AI 练习室等模型调用必填） |
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DATABASE` / `MYSQL_USERNAME` | 可选，有默认值 |
 | `REDIS_HOST` / `REDIS_PORT` | 可选，有默认值 |
-| `AI_BASE_URL` / `AI_MODEL` | 可选，默认 DashScope 兼容模式与 `qwen-plus` |
+| `AI_BASE_URL` / `AI_MODEL` | 可选，默认 DashScope 原生网关 `https://dashscope.aliyuncs.com` 与 `qwen-plus`（勿把 `base-url` 设为 `.../compatible-mode`，与当前 DashScope Starter 的 HTTP 路径不兼容） |
 
 - 默认端口：`8084`
 - 统一响应结构：`Result<T> { code, message, data }`
@@ -51,7 +51,6 @@ Blog Community 后端服务。
   - `GET /api/user/profile/**`（他人公开主页信息）
   - `GET /api/hot/authors`
   - `GET /api/seckill/list`
-  - `POST /api/chat/stream`（**注意**：该路径在拦截器放行，但 `ChatController` 内会 `StpUtil.checkLogin()`，**实际仍须登录**）
 
 ---
 
@@ -194,12 +193,6 @@ Blog Community 后端服务。
    - 说明：秒杀下单请求（Redis+Lua+Stream 异步落库）。
    - 请求体：`{ voucherId }`
    - 鉴权：需要登录
-
-### 8) AI 聊天模块 `/api/chat`
-
-1. `POST /api/chat/stream`（`Content-Type: application/json`，`produces: application/json`，响应为分片文本流式 `Flux<String>`）
-   - 说明：AI 聊天流式输出；请求体 `ChatStreamDTO`（可空，可带 `message`、`sessionId`）。
-   - 鉴权：Controller 内强制登录
 
 ---
 

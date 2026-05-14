@@ -6,6 +6,7 @@ import com.blog.service.FileService;
 import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectArgs;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -16,6 +17,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.time.LocalDateTime;
+import java.util.Objects;
 import java.util.UUID;
 
 @Slf4j
@@ -110,6 +112,28 @@ public class FileServiceImpl implements FileService {
                 .bucket(fileResource.getBucket())
                 .object(fileResource.getObjectKey())
                 .build());
+    }
+
+    @Override
+    public boolean deleteStoredFileForUploader(Long fileId, Long uploaderId) {
+        if (fileId == null || uploaderId == null) {
+            return false;
+        }
+        FileResource fr = fileResourceMapper.selectById(fileId);
+        if (fr == null || !Objects.equals(fr.getUploaderId(), uploaderId)) {
+            return false;
+        }
+        try {
+            minioClient.removeObject(RemoveObjectArgs.builder()
+                    .bucket(fr.getBucket())
+                    .object(fr.getObjectKey())
+                    .build());
+        } catch (Exception e) {
+            log.warn("MinIO removeObject failed, continue DB delete: fileId={} key={} msg={}",
+                    fileId, fr.getObjectKey(), e.getMessage());
+        }
+        fileResourceMapper.deleteById(fileId);
+        return true;
     }
 
     private String getFileExtension(String fileName) {

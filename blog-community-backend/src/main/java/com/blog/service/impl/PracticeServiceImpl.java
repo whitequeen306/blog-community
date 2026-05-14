@@ -11,56 +11,56 @@ import com.blog.constants.PracticeConstants;
 import com.blog.dto.PageResult;
 import com.blog.dto.Result;
 import com.blog.dto.practice.PracticePaperGenerateDTO;
+import com.blog.dto.vo.practice.PracticeGradeResponseVO;
+import com.blog.dto.vo.practice.PracticeGradeResultVO;
 import com.blog.dto.vo.practice.PracticePaperDetailVO;
 import com.blog.dto.vo.practice.PracticePaperVO;
 import com.blog.dto.vo.practice.PracticeQuestionVO;
+import com.blog.entity.practice.PracticeGradeRecord;
 import com.blog.entity.practice.PracticePaper;
+import com.blog.mapper.practice.PracticeGradeRecordMapper;
 import com.blog.mapper.practice.PracticePaperMapper;
 import com.blog.service.FileService;
 import com.blog.service.PracticeService;
-import com.blog.service.impl.practice.MilvusRetrievalService;
-import com.blog.service.impl.practice.PracticeChunkHit;
 import com.blog.service.impl.practice.PracticePaperRenderer;
-import com.blog.service.impl.practice.PracticePromptBuilder;
+import com.blog.service.impl.practice.agents.PracticePaperAgentOrchestrator;
+import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
 @Slf4j
 public class PracticeServiceImpl implements PracticeService {
     private final PracticePaperMapper practicePaperMapper;
-    private final MilvusRetrievalService retrievalService;
-    private final PracticePromptBuilder promptBuilder;
+    private final PracticeGradeRecordMapper practiceGradeRecordMapper;
     private final PracticePaperRenderer paperRenderer;
     private final FileService fileService;
-    private final ChatClient questionChatClient;
+    private final PracticePaperAgentOrchestrator paperAgentOrchestrator;
 
     public PracticeServiceImpl(
             PracticePaperMapper practicePaperMapper,
-            MilvusRetrievalService retrievalService,
-            PracticePromptBuilder promptBuilder,
+            PracticeGradeRecordMapper practiceGradeRecordMapper,
             PracticePaperRenderer paperRenderer,
             FileService fileService,
-            @Qualifier("practiceQuestionChatClient") ChatClient questionChatClient
+            PracticePaperAgentOrchestrator paperAgentOrchestrator
     ) {
         this.practicePaperMapper = practicePaperMapper;
-        this.retrievalService = retrievalService;
-        this.promptBuilder = promptBuilder;
+        this.practiceGradeRecordMapper = practiceGradeRecordMapper;
         this.paperRenderer = paperRenderer;
         this.fileService = fileService;
-        this.questionChatClient = questionChatClient;
+        this.paperAgentOrchestrator = paperAgentOrchestrator;
     }
 
     @Override
@@ -77,6 +77,13 @@ public class PracticeServiceImpl implements PracticeService {
         if (questionCount < 1 || questionCount > 50) return Result.error(400, "题目数量需在1-50之间");
         boolean includeAnswers = Boolean.TRUE.equals(dto.getIncludeAnswers());
 
+        final Map<String, Integer> typeTargets;
+        try {
+            typeTargets = resolveTypeTargets(selectedTypes, questionCount, dto.getTypeCounts());
+        } catch (IllegalArgumentException ex) {
+            return Result.error(400, ex.getMessage());
+        }
+
         PracticePaper paper = new PracticePaper();
         paper.setUserId(uid);
         paper.setTopic(StrUtil.sub(topic, 0, 200));
@@ -84,14 +91,14 @@ public class PracticeServiceImpl implements PracticeService {
         paper.setQuestionCount(questionCount);
         paper.setQuestionTypes(JSONUtil.toJsonStr(selectedTypes));
         paper.setStatus(PracticeConstants.PAPER_STATUS_GENERATING);
+        paper.setIncludeAnswers(includeAnswers);
         paper.setCreateTime(LocalDateTime.now());
         paper.setUpdateTime(LocalDateTime.now());
         practicePaperMapper.insert(paper);
 
         try {
-            List<PracticeChunkHit> context = retrievalService.search(topic, difficulty, 12);
-            String prompt = promptBuilder.build(topic, difficulty, questionCount, selectedTypes, context, includeAnswers);
-            List<PracticeQuestionVO> questions = generateAndValidateQuestions(prompt, questionCount, selectedTypes, includeAnswers);
+            List<PracticeQuestionVO> questions =
+                    generateAndValidateQuestions(topic, difficulty, questionCount, selectedTypes, includeAnswers, typeTargets);
             byte[] md = paperRenderer.renderMarkdown(topic, difficulty, questions, includeAnswers);
             String fileName = "practice-paper-" + paper.getId() + ".md";
             Long fileId = fileService.uploadBytes(md, fileName, "text/markdown", uid, "practice-paper").getId();
@@ -121,16 +128,24 @@ public class PracticeServiceImpl implements PracticeService {
     }
 
     @Override
-    public Result<Object> listMyPapers(Long page, Long size) {
+    public Result<Object> listMyPapers(Long page, Long size, Boolean includeAnswersFilter) {
         Long uid = StpUtil.getLoginIdAsLong();
+        repairIncludeAnswersForUser(uid);
         long p = page == null || page < 1 ? 1 : page;
         long s = size == null ? 10 : Math.min(Math.max(size, 1), 50);
         Page<PracticePaper> pager = new Page<>(p, s);
         LambdaQueryWrapper<PracticePaper> qw = new LambdaQueryWrapper<PracticePaper>()
                 .eq(PracticePaper::getUserId, uid)
                 .orderByDesc(PracticePaper::getCreateTime);
+        if (includeAnswersFilter != null) {
+            qw.eq(PracticePaper::getIncludeAnswers, includeAnswersFilter);
+        }
         Page<PracticePaper> result = practicePaperMapper.selectPage(pager, qw);
-        List<PracticePaperVO> list = result.getRecords().stream().map(this::toPaperVO).toList();
+        List<Long> ids = result.getRecords().stream().map(PracticePaper::getId).toList();
+        Set<Long> gradedIds = ids.isEmpty() ? Set.of() : fetchGradedPaperIds(uid, ids);
+        List<PracticePaperVO> list = result.getRecords().stream()
+                .map(row -> toPaperVO(row, gradedIds.contains(row.getId())))
+                .toList();
         return Result.ok(new PageResult<>(p, s, result.getTotal(), p * s < result.getTotal(), list));
     }
 
@@ -148,8 +163,54 @@ public class PracticeServiceImpl implements PracticeService {
         vo.setFileId(paper.getFileId());
         vo.setErrorMessage(paper.getErrorMessage());
         vo.setCreateTime(paper.getCreateTime());
-        vo.setQuestions(parseQuestionList(paper.getPaperContent()));
+        List<PracticeQuestionVO> questions = parseQuestionList(paper.getPaperContent());
+        boolean studyRef = resolveIncludeAnswers(paper);
+        vo.setIncludeAnswers(studyRef);
+        if (!studyRef) {
+            PracticeGradeRecord rec = practiceGradeRecordMapper.selectOne(new LambdaQueryWrapper<PracticeGradeRecord>()
+                    .eq(PracticeGradeRecord::getUserId, StpUtil.getLoginIdAsLong())
+                    .eq(PracticeGradeRecord::getPaperId, paper.getId()));
+            if (rec == null) {
+                stripChoiceAnswersForClient(questions);
+            }
+            if (rec != null) {
+                vo.setGraded(true);
+                vo.setLastUserAnswers(parseUserAnswersMap(rec.getUserAnswersJson()));
+                PracticeGradeResponseVO last = new PracticeGradeResponseVO();
+                last.setMistakesPersisted(rec.getMistakesPersisted());
+                last.setGrading(JSONUtil.toBean(rec.getGradingJson(), PracticeGradeResultVO.class));
+                vo.setLastGrade(last);
+            } else {
+                vo.setGraded(false);
+                vo.setLastUserAnswers(null);
+                vo.setLastGrade(null);
+            }
+        } else {
+            vo.setGraded(false);
+            vo.setLastUserAnswers(null);
+            vo.setLastGrade(null);
+        }
+        vo.setQuestions(questions);
         return Result.ok(vo);
+    }
+
+    @Override
+    @Transactional
+    public Result<Object> deleteMyPaper(Long paperId) {
+        PracticePaper paper = findOwnPaper(paperId);
+        if (paper == null) {
+            return Result.error(404, "试卷不存在");
+        }
+        Long uid = StpUtil.getLoginIdAsLong();
+        Long fid = paper.getFileId();
+        if (fid != null) {
+            fileService.deleteStoredFileForUploader(fid, uid);
+        }
+        practiceGradeRecordMapper.delete(new LambdaQueryWrapper<PracticeGradeRecord>()
+                .eq(PracticeGradeRecord::getUserId, uid)
+                .eq(PracticeGradeRecord::getPaperId, paperId));
+        practicePaperMapper.deleteById(paperId);
+        return Result.ok(Collections.singletonMap("deleted", true));
     }
 
     public PracticePaper findOwnPaper(Long paperId) {
@@ -160,35 +221,153 @@ public class PracticeServiceImpl implements PracticeService {
         return paper;
     }
 
-    private List<PracticeQuestionVO> generateAndValidateQuestions(String prompt, int count, List<String> selectedTypes, boolean includeAnswers) {
-        Map<String, Integer> typeTargets = buildTypeTargets(selectedTypes, count);
-        String content = requestPaperJson(prompt);
+    /** 闭卷未判卷：不向客户端透出选择题标答（卷面 JSON 仍保留供机判）。 */
+    private void stripChoiceAnswersForClient(List<PracticeQuestionVO> questions) {
+        if (questions == null) {
+            return;
+        }
+        for (PracticeQuestionVO q : questions) {
+            if (PracticeConstants.TYPE_CHOICE.equals(q.getType())) {
+                q.setAnswer(null);
+            }
+        }
+    }
+
+    public enum PracticePaperAccess {
+        NOT_FOUND,
+        FORBIDDEN,
+        OK
+    }
+
+    public record PracticePaperGate(PracticePaperAccess access, PracticePaper paper) {}
+
+    /** 是否存在且属于当前登录用户（不校验生成状态）。 */
+    public PracticePaperGate resolveOwnedPaper(Long paperId) {
+        if (paperId == null) {
+            return new PracticePaperGate(PracticePaperAccess.NOT_FOUND, null);
+        }
+        PracticePaper paper = practicePaperMapper.selectById(paperId);
+        if (paper == null) {
+            return new PracticePaperGate(PracticePaperAccess.NOT_FOUND, null);
+        }
+        Long uid = StpUtil.getLoginIdAsLong();
+        if (!Objects.equals(uid, paper.getUserId())) {
+            return new PracticePaperGate(PracticePaperAccess.FORBIDDEN, null);
+        }
+        return new PracticePaperGate(PracticePaperAccess.OK, paper);
+    }
+
+    /** 解析已落库的 paper_content（与详情接口题库结构一致）。 */
+    public List<PracticeQuestionVO> parseStoredQuestions(String paperContent) {
+        return parseQuestionList(paperContent);
+    }
+
+    @Override
+    public List<PracticeQuestionVO> loadQuestionsForCurrentUserPaper(Long paperId) {
+        PracticePaperGate gate = resolveOwnedPaper(paperId);
+        if (gate.access() != PracticePaperAccess.OK || gate.paper() == null) {
+            return Collections.emptyList();
+        }
+        return parseStoredQuestions(StrUtil.blankToDefault(gate.paper().getPaperContent(), "[]"));
+    }
+
+    private Map<String, Integer> resolveTypeTargets(List<String> selectedTypes, int questionCount, Map<String, Integer> input) {
+        if (input != null && !input.isEmpty()) {
+            LinkedHashMap<String, Integer> out = new LinkedHashMap<>();
+            for (String t : PracticeConstants.TYPE_PRIORITY) {
+                if (!selectedTypes.contains(t)) continue;
+                Integer raw = input.get(t);
+                int v = raw == null ? 0 : raw;
+                if (v < 0) {
+                    throw new IllegalArgumentException("题型数量不能为负：" + t);
+                }
+                out.put(t, v);
+            }
+            for (String k : input.keySet()) {
+                if (!PracticeConstants.SUPPORTED_TYPES.contains(k)) {
+                    throw new IllegalArgumentException("未知题型：" + k);
+                }
+                if (!selectedTypes.contains(k)) {
+                    throw new IllegalArgumentException("存在未选用的题型数量：" + k);
+                }
+            }
+            int sum = out.values().stream().mapToInt(Integer::intValue).sum();
+            if (sum != questionCount) {
+                throw new IllegalArgumentException(
+                        "各题型数量之和须等于总题数（当前合计 " + sum + "，总题数 " + questionCount + "）");
+            }
+            return out;
+        }
+        return buildTypeTargets(selectedTypes, questionCount);
+    }
+
+    private List<PracticeQuestionVO> generateAndValidateQuestions(
+            String topic,
+            String difficulty,
+            int count,
+            List<String> selectedTypes,
+            boolean includeAnswers,
+            Map<String, Integer> typeTargets) {
+        String content = requestPaperViaAgents(topic, difficulty, includeAnswers, typeTargets);
         List<PracticeQuestionVO> parsed = parseQuestionPayload(content);
         rebalanceQuestionTypes(parsed, typeTargets);
-        if (isValidQuestions(parsed, count, selectedTypes, includeAnswers)) return parsed;
-        String retryContent = requestPaperJson(prompt + "\n再次提醒：输出合法JSON，题量严格等于要求。");
+        if (isValidQuestions(parsed, count, selectedTypes, includeAnswers, typeTargets)) return parsed;
+        log.warn("[practice] 首次校验未通过，重试整卷编排 pipeline");
+        String retryContent = requestPaperViaAgents(topic, difficulty, includeAnswers, typeTargets);
         List<PracticeQuestionVO> retried = parseQuestionPayload(retryContent);
         rebalanceQuestionTypes(retried, typeTargets);
-        if (!isValidQuestions(retried, count, selectedTypes, includeAnswers)) {
+        if (!isValidQuestions(retried, count, selectedTypes, includeAnswers, typeTargets)) {
             throw new IllegalStateException("模型输出格式不符合要求");
         }
         return retried;
     }
 
-    private String requestPaperJson(String prompt) {
-        return StrUtil.blankToDefault(questionChatClient.prompt().user(prompt).call().content(), "");
+    private String requestPaperViaAgents(
+            String topic,
+            String difficulty,
+            boolean includeAnswers,
+            Map<String, Integer> typeTargets
+    ) {
+        try {
+            return StrUtil.blankToDefault(paperAgentOrchestrator.invokePipeline(typeTargets, topic, difficulty, includeAnswers), "");
+        } catch (GraphRunnerException ex) {
+            throw new IllegalStateException("AI 出题编排失败: " + ex.getMessage(), ex);
+        }
     }
 
-    private boolean isValidQuestions(List<PracticeQuestionVO> questions, int count, List<String> selectedTypes, boolean includeAnswers) {
+    private boolean isValidQuestions(
+            List<PracticeQuestionVO> questions,
+            int count,
+            List<String> selectedTypes,
+            boolean includeAnswers,
+            Map<String, Integer> typeTargets) {
         if (questions == null || questions.size() != count) return false;
         for (PracticeQuestionVO q : questions) {
             if (q == null || !PracticeConstants.SUPPORTED_TYPES.contains(q.getType())) return false;
             if (!selectedTypes.contains(q.getType())) return false;
             if (StrUtil.isBlank(q.getStem())) return false;
-            if (PracticeConstants.TYPE_CHOICE.equals(q.getType()) && (q.getOptions() == null || q.getOptions().size() != 4)) return false;
-            if (PracticeConstants.TYPE_JUDGE.equals(q.getType()) && (q.getOptions() == null || q.getOptions().size() != 2)) return false;
+            if (PracticeConstants.TYPE_CHOICE.equals(q.getType())
+                    && (q.getOptions() == null || q.getOptions().size() != 4)) {
+                return false;
+            }
+            if ((PracticeConstants.TYPE_SCENARIO.equals(q.getType()) || PracticeConstants.TYPE_SHORT.equals(q.getType()))
+                    && q.getOptions() != null && !q.getOptions().isEmpty()) {
+                return false;
+            }
             if (includeAnswers && StrUtil.isBlank(q.getAnswer())) return false;
-            if (!includeAnswers && StrUtil.isNotBlank(q.getAnswer())) q.setAnswer(null);
+            // 闭卷不落开放题标答到卷面 JSON，但选择题标答需保留供机判与已判卷预览；下载 Markdown 仍由 PracticePaperRenderer 控制是否写出。
+            if (!includeAnswers && StrUtil.isNotBlank(q.getAnswer())
+                    && !PracticeConstants.TYPE_CHOICE.equals(q.getType())) {
+                q.setAnswer(null);
+            }
+        }
+        if (typeTargets != null && !typeTargets.isEmpty()) {
+            Map<String, Long> freq = questions.stream().collect(Collectors.groupingBy(PracticeQuestionVO::getType, Collectors.counting()));
+            for (Map.Entry<String, Integer> e : typeTargets.entrySet()) {
+                if (!Objects.equals(freq.getOrDefault(e.getKey(), 0L), Long.valueOf(e.getValue()))) {
+                    return false;
+                }
+            }
         }
         return true;
     }
@@ -205,13 +384,25 @@ public class PracticeServiceImpl implements PracticeService {
             for (Object item : arr) {
                 JSONObject obj = JSONUtil.parseObj(item);
                 PracticeQuestionVO q = new PracticeQuestionVO();
-                q.setType(normalizeType(obj.getStr("type")));
-                q.setStem(StrUtil.blankToDefault(obj.getStr("stem"), "").trim());
-                JSONArray options = obj.getJSONArray("options");
-                if (options != null) {
-                    List<String> out = new ArrayList<>();
-                    for (Object option : options) out.add(String.valueOf(option));
-                    q.setOptions(out);
+                String normalizedType = normalizeType(obj.getStr("type"));
+                q.setType(normalizedType);
+                // 模型常对 choice/short 输出 question，对 scenario 输出 stem；统一落到 stem
+                String stem = StrUtil.blankToDefault(obj.getStr("stem"), "").trim();
+                if (StrUtil.isBlank(stem)) {
+                    stem = StrUtil.blankToDefault(obj.getStr("question"), "").trim();
+                }
+                q.setStem(stem);
+                List<String> optionList = optionsFromQuestionJson(obj.getJSONArray("options"));
+                // 选择题常见另一种形态：四项在顶级键 A/B/C/D，而非 options 数组
+                if (PracticeConstants.TYPE_CHOICE.equals(normalizedType)
+                        && (optionList == null || optionList.size() != 4)) {
+                    List<String> fromLetters = choiceOptionsFromLetterKeys(obj);
+                    if (fromLetters != null) {
+                        optionList = fromLetters;
+                    }
+                }
+                if (optionList != null && !optionList.isEmpty()) {
+                    q.setOptions(optionList);
                 }
                 q.setAnswer(StrUtil.blankToDefault(obj.getStr("answer"), "").trim());
                 if (q.getAnswer().isBlank()) {
@@ -271,6 +462,36 @@ public class PracticeServiceImpl implements PracticeService {
         return text;
     }
 
+    private static List<String> optionsFromQuestionJson(JSONArray options) {
+        if (options == null) {
+            return null;
+        }
+        List<String> out = new ArrayList<>(options.size());
+        for (Object option : options) {
+            out.add(String.valueOf(option));
+        }
+        return out;
+    }
+
+    /**
+     * 模型有时用顶级字段 A/B/C/D 代替 options 数组；转为与题库一致的四项字符串列表。
+     */
+    private static List<String> choiceOptionsFromLetterKeys(JSONObject obj) {
+        List<String> out = new ArrayList<>(4);
+        for (String k : List.of("A", "B", "C", "D")) {
+            String raw = StrUtil.blankToDefault(obj.getStr(k), "").trim();
+            if (raw.isEmpty()) {
+                return null;
+            }
+            if (StrUtil.startWithIgnoreCase(raw, k + ".") || StrUtil.startWithIgnoreCase(raw, k + "．")) {
+                out.add(Character.toUpperCase(raw.charAt(0)) + raw.substring(1));
+            } else {
+                out.add(k + ". " + raw);
+            }
+        }
+        return out;
+    }
+
     private String normalizeDifficulty(String difficulty) {
         String d = StrUtil.blankToDefault(difficulty, "").trim().toLowerCase();
         if ("简单".equals(d)) return PracticeConstants.DIFFICULTY_EASY;
@@ -282,7 +503,7 @@ public class PracticeServiceImpl implements PracticeService {
     private String normalizeType(String type) {
         String t = StrUtil.blankToDefault(type, "").trim().toLowerCase();
         if ("选择题".equals(t)) return PracticeConstants.TYPE_CHOICE;
-        if ("判断题".equals(t)) return PracticeConstants.TYPE_JUDGE;
+        if ("场景题".equals(t) || "情景题".equals(t)) return PracticeConstants.TYPE_SCENARIO;
         if ("简答题".equals(t)) return PracticeConstants.TYPE_SHORT;
         return t;
     }
@@ -296,7 +517,82 @@ public class PracticeServiceImpl implements PracticeService {
                 .toList());
     }
 
-    private PracticePaperVO toPaperVO(PracticePaper paper) {
+    private Set<Long> fetchGradedPaperIds(Long userId, List<Long> paperIds) {
+        if (paperIds == null || paperIds.isEmpty()) {
+            return Set.of();
+        }
+        List<PracticeGradeRecord> rows = practiceGradeRecordMapper.selectList(new LambdaQueryWrapper<PracticeGradeRecord>()
+                .eq(PracticeGradeRecord::getUserId, userId)
+                .in(PracticeGradeRecord::getPaperId, paperIds));
+        return rows.stream().map(PracticeGradeRecord::getPaperId).collect(Collectors.toSet());
+    }
+
+    private Map<String, Object> parseUserAnswersMap(String json) {
+        if (StrUtil.isBlank(json)) {
+            return new HashMap<>();
+        }
+        try {
+            JSONObject jo = JSONUtil.parseObj(json);
+            Map<String, Object> out = new HashMap<>(jo.size());
+            for (String key : jo.keySet()) {
+                out.put(key, jo.get(key));
+            }
+            return out;
+        } catch (Exception ignored) {
+            return new HashMap<>();
+        }
+    }
+
+    /** 卷面含参考答案：按「知识点/研读」使用，不参与闭卷作答与判卷。 */
+    public boolean isStudyReferenceSheet(PracticePaper paper) {
+        return resolveIncludeAnswers(paper);
+    }
+
+    private boolean resolveIncludeAnswers(PracticePaper paper) {
+        Boolean col = paper.getIncludeAnswers();
+        if (col != null) {
+            return Boolean.TRUE.equals(col);
+        }
+        return paperContentHasOpenQuestionAnswer(StrUtil.blankToDefault(paper.getPaperContent(), ""));
+    }
+
+    /**
+     * 旧数据无 {@code include_answers} 列时：若情景/简答题带标答则视为研读卷，否则闭卷（闭卷可含选择题机判标答）。
+     */
+    private boolean paperContentHasOpenQuestionAnswer(String paperContent) {
+        for (PracticeQuestionVO q : parseQuestionList(paperContent)) {
+            if (StrUtil.isBlank(q.getAnswer())) {
+                continue;
+            }
+            String t = normalizeType(q.getType());
+            if (PracticeConstants.TYPE_SCENARIO.equals(t) || PracticeConstants.TYPE_SHORT.equals(t)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static final int REPAIR_INCLUDE_ANSWERS_BATCH = 200;
+
+    private void repairIncludeAnswersForUser(Long userId) {
+        List<PracticePaper> pending = practicePaperMapper.selectList(new LambdaQueryWrapper<PracticePaper>()
+                .eq(PracticePaper::getUserId, userId)
+                .isNull(PracticePaper::getIncludeAnswers)
+                .last("LIMIT " + REPAIR_INCLUDE_ANSWERS_BATCH));
+        if (pending.isEmpty()) {
+            return;
+        }
+        for (PracticePaper row : pending) {
+            boolean study = paperContentHasOpenQuestionAnswer(StrUtil.blankToDefault(row.getPaperContent(), ""));
+            PracticePaper patch = new PracticePaper();
+            patch.setId(row.getId());
+            patch.setIncludeAnswers(study);
+            practicePaperMapper.updateById(patch);
+            row.setIncludeAnswers(study);
+        }
+    }
+
+    private PracticePaperVO toPaperVO(PracticePaper paper, boolean graded) {
         PracticePaperVO vo = new PracticePaperVO();
         vo.setId(paper.getId());
         vo.setTopic(paper.getTopic());
@@ -306,6 +602,8 @@ public class PracticeServiceImpl implements PracticeService {
         vo.setStatus(paper.getStatus());
         vo.setFileId(paper.getFileId());
         vo.setCreateTime(paper.getCreateTime());
+        vo.setIncludeAnswers(resolveIncludeAnswers(paper));
+        vo.setGraded(graded && !resolveIncludeAnswers(paper));
         return vo;
     }
 

@@ -11,8 +11,10 @@ import com.blog.mapper.VoucherOrderMapper;
 import com.blog.service.SeckillService;
 import com.blog.utils.RedisIdWorker;
 import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.redisson.RedissonShutdownException;
 import org.redisson.api.RLock;
 import org.redisson.api.RedissonClient;
 import org.springframework.core.io.ClassPathResource;
@@ -52,6 +54,8 @@ public class SeckillServiceImpl implements SeckillService {
     private static final String CONSUMER_NAME = "c1";
     private static final long STARTUP_WINDOW_MINUTES = 5L;
     private static final ExecutorService ORDER_EXECUTOR = Executors.newSingleThreadExecutor();
+    /** 为 true 时 Stream 消费线程继续跑；应用关闭前置 false 并停线程，避免 Redisson 已 shutdown 仍读 Stream。 */
+    private volatile boolean seckillConsumerRunning = true;
 
     private static final DefaultRedisScript<Long> SECKILL_SCRIPT;
 
@@ -68,9 +72,6 @@ public class SeckillServiceImpl implements SeckillService {
     private final TransactionTemplate transactionTemplate;
     private final RedissonClient redissonClient;
 
-    /**
-     * 启动后初始化 Stream 消费组并启动异步下单线程。
-     */
     @PostConstruct
     public void init() {
         resetVoucherWindowAtStartup();
@@ -78,9 +79,34 @@ public class SeckillServiceImpl implements SeckillService {
         ORDER_EXECUTOR.submit(new VoucherOrderHandler());
     }
 
-    /**
-     * 查询秒杀券列表并同步基础元数据到 Redis。
-     */
+    @PreDestroy
+    public void shutdownOrderConsumer() {
+        seckillConsumerRunning = false;
+        ORDER_EXECUTOR.shutdown();
+        try {
+            if (!ORDER_EXECUTOR.awaitTermination(5, TimeUnit.SECONDS)) {
+                ORDER_EXECUTOR.shutdownNow();
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            ORDER_EXECUTOR.shutdownNow();
+        }
+    }
+
+    private static boolean isRedisShutdown(Throwable e) {
+        while (e != null) {
+            if (e instanceof RedissonShutdownException) {
+                return true;
+            }
+            String msg = e.getMessage();
+            if (msg != null && msg.contains("Redisson is shutdown")) {
+                return true;
+            }
+            e = e.getCause();
+        }
+        return false;
+    }
+
     @Override
     public Result<Object> list() {
         List<SeckillVoucher> rows = listActiveVouchers();
@@ -104,9 +130,6 @@ public class SeckillServiceImpl implements SeckillService {
         return Result.ok(data);
     }
 
-    /**
-     * 执行秒杀：通过 Lua 脚本原子校验库存、去重与时间窗口。
-     */
     @Override
     public Result<Object> execute(Long voucherId) {
         Long userId = StpUtil.getLoginIdAsLong();
@@ -127,20 +150,24 @@ public class SeckillServiceImpl implements SeckillService {
                 String.valueOf(System.currentTimeMillis())
         );
         long r = code == null ? -1 : code;
-        if (r == 1) return Result.fail("库存不足");
-        if (r == 2) return Result.fail("每人限购1张");
-        if (r == 3) return Result.fail("不在秒杀时间内");
-        if (r == 4) return Result.fail("秒杀信息未初始化");
-        if (r != 0) return Result.fail("抢购失败，请稍后重试");
-
-        Map<String, Object> data = new HashMap<>();
-        data.put("orderId", orderId);
-        return Result.ok(data);
+        if (r == 0) {
+            Map<String, Object> data = new HashMap<>();
+            data.put("orderId", orderId);
+            return Result.ok(data);
+        }
+        return Result.fail(luaResultMessage(r));
     }
 
-    /**
-     * 将秒杀券实体转换为前端展示 VO。
-     */
+    private static String luaResultMessage(long r) {
+        return switch ((int) r) {
+            case 1 -> "库存不足";
+            case 2 -> "每人限购1张";
+            case 3 -> "不在秒杀时间内";
+            case 4 -> "秒杀信息未初始化";
+            default -> "抢购失败，请稍后重试";
+        };
+    }
+
     private SeckillVO toVO(SeckillVoucher v) {
         SeckillVO vo = new SeckillVO();
         vo.setVoucherId(v.getVoucherId());
@@ -156,17 +183,11 @@ public class SeckillServiceImpl implements SeckillService {
         return vo;
     }
 
-    /**
-     * 转换为毫秒时间戳。
-     */
     private long toMillis(LocalDateTime t) {
         if (t == null) return 0;
         return t.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
     }
 
-    /**
-     * 缓存秒杀券库存和时间窗口元数据。
-     */
     private void cacheVoucherMeta(SeckillVoucher v) {
         String stockKey = SECKILL_STOCK + v.getVoucherId();
         String beginKey = SECKILL_BEGIN + v.getVoucherId();
@@ -182,18 +203,12 @@ public class SeckillServiceImpl implements SeckillService {
         }
     }
 
-    /**
-     * 查询所有有效秒杀券。
-     */
     private List<SeckillVoucher> listActiveVouchers() {
         return seckillVoucherMapper.selectList(new LambdaQueryWrapper<SeckillVoucher>()
                 .eq(SeckillVoucher::getIsDeleted, 0)
                 .orderByAsc(SeckillVoucher::getBeginTime));
     }
 
-    /**
-     * 启动时重置时间窗为当前时间到 5 分钟后，并同步写入 Redis。
-     */
     private void resetVoucherWindowAtStartup() {
         LocalDateTime beginTime = LocalDateTime.now().withNano(0);
         LocalDateTime endTime = beginTime.plusMinutes(STARTUP_WINDOW_MINUTES);
@@ -207,9 +222,6 @@ public class SeckillServiceImpl implements SeckillService {
         log.info("启动重置秒杀券时间窗: begin={}, end={}, updated={}", beginTime, endTime, updated);
     }
 
-    /**
-     * 初始化 Redis Stream 消费组，兼容组已存在与并发创建。
-     */
     private void initStreamGroup() {
         try {
             stringRedisTemplate.opsForStream().createGroup(STREAM_SECKILL_ORDERS, ReadOffset.latest(), GROUP_NAME);
@@ -226,63 +238,73 @@ public class SeckillServiceImpl implements SeckillService {
         }
     }
 
+    /**
+     * 统一从订单 Stream 读一批：offset 用 lastConsumed=追新；from("0")=pending 中未 ack。
+     */
+    private List<MapRecord<String, Object, Object>> readStreamBatch(ReadOffset offset, int count, Duration block) {
+        StreamReadOptions opts = block == null
+                ? StreamReadOptions.empty().count(count)
+                : StreamReadOptions.empty().count(count).block(block);
+        return stringRedisTemplate.opsForStream().read(
+                Consumer.from(GROUP_NAME, CONSUMER_NAME),
+                opts,
+                StreamOffset.create(STREAM_SECKILL_ORDERS, offset));
+    }
+
+    /**
+     * 解析消息、落库、成功则 ack；失败不 ack，留给 pending 或下次重试。
+     */
+    private void processStreamRecords(List<MapRecord<String, Object, Object>> records) {
+        if (records == null || records.isEmpty()) {
+            return;
+        }
+        for (MapRecord<String, Object, Object> msg : records) {
+            VoucherOrder order = parse(msg);
+            boolean ok = order != null && createVoucherOrder(order);
+            if (ok) {
+                stringRedisTemplate.opsForStream().acknowledge(STREAM_SECKILL_ORDERS, GROUP_NAME, msg.getId());
+            } else {
+                log.warn("秒杀消息未确认，将重试, msgId={}", msg.getId());
+            }
+        }
+    }
+
+    /**
+     * 后台单线程：阻塞读新消息；异常则扫一轮 pending 再回主循环。
+     */
     private class VoucherOrderHandler implements Runnable {
-        /**
-         * 循环消费订单流并确认消息。
-         */
         @Override
         public void run() {
-            while (true) {
+            while (seckillConsumerRunning) {
                 try {
-                    List<MapRecord<String, Object, Object>> messages = stringRedisTemplate.opsForStream().read(
-                            Consumer.from(GROUP_NAME, CONSUMER_NAME),
-                            StreamReadOptions.empty().count(1).block(Duration.ofSeconds(2)),
-                            StreamOffset.create(STREAM_SECKILL_ORDERS, ReadOffset.lastConsumed())
-                    );
-                    if (messages == null || messages.isEmpty()) {
-                        continue;
-                    }
-                    for (MapRecord<String, Object, Object> msg : messages) {
-                        VoucherOrder order = parse(msg);
-                        boolean ok = order != null && createVoucherOrder(order);
-                        if (ok) {
-                            stringRedisTemplate.opsForStream().acknowledge(STREAM_SECKILL_ORDERS, GROUP_NAME, msg.getId());
-                        } else {
-                            log.warn("秒杀消息暂未确认，将等待重试, msgId={}", msg.getId());
-                        }
-                    }
+                    List<MapRecord<String, Object, Object>> messages = readStreamBatch(
+                            ReadOffset.lastConsumed(), 1, Duration.ofSeconds(2));
+                    processStreamRecords(messages);
                 } catch (Exception e) {
+                    if (isRedisShutdown(e)) {
+                        log.info("秒杀 Stream 消费退出（Redis/Redisson 已关闭）");
+                        return;
+                    }
                     log.error("处理秒杀订单流异常", e);
-                    handlePendingList();
+                    drainPendingLoop();
                 }
             }
         }
 
-        /**
-         * 处理 pending-list 中未确认消息。
-         */
-        private void handlePendingList() {
-            while (true) {
+        /** 主路径异常时：反复读 pending 直到读空或再异常，给滞留消息一次消费机会。 */
+        private void drainPendingLoop() {
+            while (seckillConsumerRunning) {
                 try {
-                    List<MapRecord<String, Object, Object>> list = stringRedisTemplate.opsForStream().read(
-                            Consumer.from(GROUP_NAME, CONSUMER_NAME),
-                            StreamReadOptions.empty().count(10),
-                            StreamOffset.create(STREAM_SECKILL_ORDERS, ReadOffset.from("0"))
-                    );
-                    if (list == null || list.isEmpty()) {
+                    List<MapRecord<String, Object, Object>> pending = readStreamBatch(ReadOffset.from("0"), 10, null);
+                    if (pending == null || pending.isEmpty()) {
                         break;
                     }
-                    for (MapRecord<String, Object, Object> msg : list) {
-                        VoucherOrder order = parse(msg);
-                        boolean ok = order != null && createVoucherOrder(order);
-                        if (ok) {
-                            stringRedisTemplate.opsForStream().acknowledge(STREAM_SECKILL_ORDERS, GROUP_NAME, msg.getId());
-                        } else {
-                            log.warn("pending 秒杀消息暂未确认，将等待重试, msgId={}", msg.getId());
-                        }
-                    }
+                    processStreamRecords(pending);
                 } catch (Exception e) {
-                    log.error("处理秒杀pending-list异常", e);
+                    if (isRedisShutdown(e)) {
+                        return;
+                    }
+                    log.error("处理秒杀 pending 异常", e);
                     try {
                         Thread.sleep(100);
                     } catch (InterruptedException ie) {
@@ -294,9 +316,6 @@ public class SeckillServiceImpl implements SeckillService {
         }
     }
 
-    /**
-     * 将 Stream 消息解析为订单对象。
-     */
     private VoucherOrder parse(MapRecord<String, Object, Object> msg) {
         try {
             Map<Object, Object> v = msg.getValue();
@@ -316,9 +335,6 @@ public class SeckillServiceImpl implements SeckillService {
         }
     }
 
-    /**
-     * 创建秒杀订单（分布式锁 + 事务保障幂等与扣减）。
-     */
     private boolean createVoucherOrder(VoucherOrder order) {
         String lockKey = "lock:seckill:order:" + order.getUserId();
         RLock lock = redissonClient.getLock(lockKey);

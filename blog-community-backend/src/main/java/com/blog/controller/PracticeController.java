@@ -1,13 +1,14 @@
 package com.blog.controller;
 
-import cn.dev33.satoken.stp.StpUtil;
 import com.blog.dto.Result;
-import com.blog.dto.practice.PracticeCorpusIngestDTO;
+import com.blog.dto.practice.PracticeMistakeBatchDeleteDTO;
+import com.blog.dto.practice.PracticePaperGradeDTO;
 import com.blog.dto.practice.PracticePaperGenerateDTO;
 import com.blog.entity.FileResource;
 import com.blog.entity.practice.PracticePaper;
 import com.blog.service.FileService;
-import com.blog.service.PracticeCorpusService;
+import com.blog.service.PracticeGradingService;
+import com.blog.service.PracticeMistakeBookService;
 import com.blog.service.PracticeService;
 import com.blog.service.impl.PracticeServiceImpl;
 import jakarta.servlet.ServletOutputStream;
@@ -28,8 +29,9 @@ import java.nio.charset.StandardCharsets;
 public class PracticeController {
     private final PracticeService practiceService;
     private final PracticeServiceImpl practiceServiceImpl;
-    private final PracticeCorpusService practiceCorpusService;
     private final FileService fileService;
+    private final PracticeGradingService practiceGradingService;
+    private final PracticeMistakeBookService practiceMistakeBookService;
 
     @PostMapping("/papers/generate")
     public Result<Object> generate(@RequestBody @Valid PracticePaperGenerateDTO dto) {
@@ -38,13 +40,57 @@ public class PracticeController {
 
     @GetMapping("/papers")
     public Result<Object> list(@RequestParam(required = false, defaultValue = "1") Long page,
-                               @RequestParam(required = false, defaultValue = "10") Long size) {
-        return practiceService.listMyPapers(page, size);
+                               @RequestParam(required = false, defaultValue = "10") Long size,
+                               @RequestParam(required = false) Boolean includeAnswers) {
+        return practiceService.listMyPapers(page, size, includeAnswers);
     }
 
     @GetMapping("/papers/{paperId}")
     public Result<Object> detail(@PathVariable Long paperId) {
         return practiceService.detailMyPaper(paperId);
+    }
+
+    @DeleteMapping("/papers/{paperId}")
+    public Result<Object> deletePaper(@PathVariable Long paperId) {
+        return practiceService.deleteMyPaper(paperId);
+    }
+
+    @PostMapping("/grade")
+    public Result<Object> grade(@RequestBody @Valid PracticePaperGradeDTO dto) {
+        return practiceGradingService.gradePaper(dto);
+    }
+
+    @GetMapping("/mistakes")
+    public Result<Object> listMistakes(
+            @RequestParam(required = false, defaultValue = "1") Long page,
+            @RequestParam(required = false, defaultValue = "10") Long size,
+            @RequestParam(required = false) Long paperId) {
+        return practiceMistakeBookService.pageMyMistakes(page, size, paperId);
+    }
+
+    @GetMapping("/mistakes/download")
+    public Result<Object> downloadMistakes(@RequestParam(required = false) Long paperId) {
+        try {
+            return practiceMistakeBookService.exportMyMistakesMarkdown(paperId);
+        } catch (Exception ex) {
+            log.error("export mistake book failed uid paperIdFilter={}", paperId, ex);
+            return Result.error(500, "导出失败");
+        }
+    }
+
+    @PostMapping("/mistakes/batch-delete")
+    public Result<Object> deleteMistakesBatch(@RequestBody @Valid PracticeMistakeBatchDeleteDTO dto) {
+        return practiceMistakeBookService.deleteMyMistakesBatch(dto.getIds());
+    }
+
+    @DeleteMapping("/mistakes/{mistakeId}")
+    public Result<Object> deleteMistake(@PathVariable Long mistakeId) {
+        return practiceMistakeBookService.deleteMyMistake(mistakeId);
+    }
+
+    @GetMapping("/mistakes/{mistakeId}")
+    public Result<Object> mistakeDetail(@PathVariable Long mistakeId) {
+        return practiceMistakeBookService.getMyMistakeDetail(mistakeId);
     }
 
     @GetMapping("/papers/{paperId}/download")
@@ -79,11 +125,5 @@ public class PracticeController {
             log.error("download practice paper failed, paperId={}", paperId, e);
             response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
         }
-    }
-
-    @PostMapping("/corpus/ingest")
-    public Result<Object> ingestCorpus(@RequestBody @Valid PracticeCorpusIngestDTO dto) {
-        StpUtil.checkLogin();
-        return practiceCorpusService.ingest(dto);
     }
 }

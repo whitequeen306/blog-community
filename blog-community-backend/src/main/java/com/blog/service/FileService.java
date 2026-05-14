@@ -15,4 +15,11 @@ public interface FileService {
     FileResource getFileById(Long fileId);
 
     InputStream getObjectStream(FileResource fileResource) throws Exception;
+
+    /**
+     * 删除 MinIO 对象并移除 tb_file_resource 记录；上传者不符时不做任何操作。
+     *
+     * @return 是否执行了删除
+     */
+    boolean deleteStoredFileForUploader(Long fileId, Long uploaderId);
 }
