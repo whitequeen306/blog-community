@@ -84,20 +84,17 @@ public class PracticePaperAgentOrchestrator {
                 includeAnswers
         );
 
-        long pipelineStartNanos = System.nanoTime();
-        PracticeAgentTimingRecorder timingRecorder = new PracticeAgentTimingRecorder();
-
         List<Agent> specialists = new ArrayList<>();
         if (nChoice > 0) {
-            specialists.add(buildChoiceExpert(topic, diffLabel, nChoice, includeAnswers, timingRecorder));
+            specialists.add(buildChoiceExpert(topic, diffLabel, nChoice, includeAnswers));
             log.info("[practice/role] 选择题专家 practice_choice_specialist 已装配，题量={}，模型=默认 dashScopeChatModel", nChoice);
         }
         if (nScenario > 0) {
-            specialists.add(buildScenarioExpert(topic, diffLabel, nScenario, includeAnswers, timingRecorder));
+            specialists.add(buildScenarioExpert(topic, diffLabel, nScenario, includeAnswers));
             log.info("[practice/role] 情景题专家 practice_scenario_specialist 已装配，题量={}，模型=qwen3-max", nScenario);
         }
         if (nShort > 0) {
-            specialists.add(buildShortExpert(topic, diffLabel, nShort, includeAnswers, timingRecorder));
+            specialists.add(buildShortExpert(topic, diffLabel, nShort, includeAnswers));
             log.info("[practice/role] 简答题专家 practice_short_specialist 已装配，题量={}，模型=qwen3-max", nShort);
         }
         if (specialists.isEmpty()) {
@@ -125,8 +122,7 @@ public class PracticePaperAgentOrchestrator {
                 nChoice,
                 nScenario,
                 nShort,
-                quotasPlainSummary(nChoice, nScenario, nShort),
-                timingRecorder
+                quotasPlainSummary(nChoice, nScenario, nShort)
         );
         ReactAgent reviewer = buildReviewer(
                 includeAnswers,
@@ -135,8 +131,7 @@ public class PracticePaperAgentOrchestrator {
                 nScenario,
                 nShort,
                 topic,
-                quotasPlainSummary(nChoice, nScenario, nShort),
-                timingRecorder
+                quotasPlainSummary(nChoice, nScenario, nShort)
         );
 
         SequentialAgent pipeline = SequentialAgent.builder()
@@ -159,22 +154,10 @@ public class PracticePaperAgentOrchestrator {
                 "[practice/role] 顺序链含：分部出题 → practice_paper_assembler（合并）→ practice_paper_reviewer（终审，qwen3-max）"
         );
 
-        Optional<OverAllState> outcome = Optional.empty();
-        try {
-            outcome = pipeline.invoke(
-                    StrUtil.blankToDefault(topic, "").trim() + "\n\n" + PIPELINE_TRIGGER,
-                    cfg
-            );
-        } finally {
-            long pipelineWallMs = (System.nanoTime() - pipelineStartNanos) / 1_000_000L;
-            List<String> timingOrder = timingRecorder.presentationOrder(nChoice, nScenario, nShort);
-            log.info(
-                    "[practice/pipeline] 耗时汇总 threadId={} pipeline墙钟={}ms | {}",
-                    cfg.threadId().orElse("?"),
-                    pipelineWallMs,
-                    timingRecorder.formatAgentMillisLine(timingOrder)
-            );
-        }
+        Optional<OverAllState> outcome = pipeline.invoke(
+                StrUtil.blankToDefault(topic, "").trim() + "\n\n" + PIPELINE_TRIGGER,
+                cfg
+        );
         OverAllState state = outcome.orElseThrow(() -> new GraphRunnerException("编排未返回状态"));
 
         String fromReviewer = stringifyAgentOutput(state, OUT_FINAL);
@@ -253,11 +236,10 @@ public class PracticePaperAgentOrchestrator {
         return "适中";
     }
 
-    private ReactAgent buildChoiceExpert(String topic, String difficultyLabel, int count, boolean includeAnswers,
-                                         PracticeAgentTimingRecorder timingRecorder) {
+    private ReactAgent buildChoiceExpert(String topic, String difficultyLabel, int count, boolean includeAnswers) {
         String answerClause = includeAnswers
                 ? "必须含 answer 字段：单个大写字母 A/B/C/D。"
-                : "严禁出现 answer。";
+                : "必须含 answer 字段（仅单字母 A/B/C/D，供后台机判；勿附文字解析）。";
         String instruction = INTERVIEW_SCOPE + """
 
                 【角色】技术面试专用「选择题」出题专家。
@@ -273,13 +255,11 @@ public class PracticePaperAgentOrchestrator {
                 .description("选择题专家-qwen-plus(默认)")
                 .instruction(instruction)
                 .outputKey(OUT_CHOICE)
-                .hooks(new PracticeAgentTimingModelHook(timingRecorder, AGENT_CHOICE_SPECIALIST))
                 .enableLogging(true)
                 .build();
     }
 
-    private ReactAgent buildScenarioExpert(String topic, String difficultyLabel, int count, boolean includeAnswers,
-                                           PracticeAgentTimingRecorder timingRecorder) {
+    private ReactAgent buildScenarioExpert(String topic, String difficultyLabel, int count, boolean includeAnswers) {
         String answerClause = includeAnswers
                 ? "必须含 answer：若干句可读要点或小段落作答示范，禁止使用单字母选项答案。"
                 : "严禁出现 answer。";
@@ -299,13 +279,11 @@ public class PracticePaperAgentOrchestrator {
                 .description("情景-qwen3-max")
                 .instruction(instruction)
                 .outputKey(OUT_SCENARIO)
-                .hooks(new PracticeAgentTimingModelHook(timingRecorder, AGENT_SCENARIO_SPECIALIST))
                 .enableLogging(true)
                 .build();
     }
 
-    private ReactAgent buildShortExpert(String topic, String difficultyLabel, int count, boolean includeAnswers,
-                                        PracticeAgentTimingRecorder timingRecorder) {
+    private ReactAgent buildShortExpert(String topic, String difficultyLabel, int count, boolean includeAnswers) {
         String answerClause = includeAnswers
                 ? "必须含简洁 answer（可多句）。"
                 : "不要 answer。";
@@ -323,7 +301,6 @@ public class PracticePaperAgentOrchestrator {
                 .description("简答-qwen3-max")
                 .instruction(instruction)
                 .outputKey(OUT_SHORT)
-                .hooks(new PracticeAgentTimingModelHook(timingRecorder, AGENT_SHORT_SPECIALIST))
                 .enableLogging(true)
                 .build();
     }
@@ -335,13 +312,12 @@ public class PracticePaperAgentOrchestrator {
             int nChoice,
             int nScenario,
             int nShort,
-            String quotas,
-            PracticeAgentTimingRecorder timingRecorder
+            String quotas
     ) {
         int total = nChoice + nScenario + nShort;
         String answerHint = includeAnswers
                 ? "合并后若含答案：choice 为单字母；scenario/short 为文字要点，严禁把情景题改写为选项题。"
-                : "合并产物不得含任何 answer 字段（若各路碎片含答案须剥离）。";
+                : "闭卷：`choice` **必须保留** answer（单字母 A–D，供机判）；`scenario`/`short` **不得**含 answer（若碎片中带答案须剥离）。";
         String placeholders = assemblerStatePlaceholdersCsv(nChoice, nScenario, nShort);
         String missingHint = """
                 【碎片说明】仅使用「输入片段占位」中列出的状态键对应的模型输出；
@@ -355,6 +331,7 @@ public class PracticePaperAgentOrchestrator {
 
                 【角色】出卷合并专家。
                 【任务】将分部专家 JSON 汇总为一套完整试卷：根键只允许 questions（题目数组），总题 **%d**；难度观感：%s；主题概要：%s。
+                【题量刚性】顶层 questions 数组长度必须与上文「总题」数字完全一致；若各路碎片合计超出必须删至刚好达标。**禁止**习惯性地固定输出 10 道题（除非本题总题数确实为 10）。
                 【硬性 quotas】以下配额须严格满足：**%s**；且各 type 计数与下述分项一致——choice=%d，scenario=%d，short=%d。
                 【输入片段占位】%s
                 %s
@@ -388,7 +365,6 @@ public class PracticePaperAgentOrchestrator {
                 .instruction(instruction)
                 .outputKey(MERGED_DRAFT_KEY)
                 .includeContents(true)
-                .hooks(new PracticeAgentTimingModelHook(timingRecorder, AGENT_PAPER_ASSEMBLER))
                 .enableLogging(true)
                 .build();
     }
@@ -400,12 +376,11 @@ public class PracticePaperAgentOrchestrator {
             int nScenario,
             int nShort,
             String topic,
-            String quotas,
-            PracticeAgentTimingRecorder timingRecorder
+            String quotas
     ) {
         String answerClauseReview = includeAnswers
                 ? "校对并保留 answer：`choice` 为单字母；`scenario`、`short` 为文字参考答案。"
-                : "删除所有题目的 answer（若存在必须移除）。";
+                : "闭卷：`choice` **保留** answer（单字母 A–D）；**删除** `scenario`/`short` 中的任何 answer。";
         String safeTopicPreview = topic == null ? "" : topic.replace("\"", "'");
         String choiceAuditBullet = nChoice > 0
                 ? "`choice`（本题有配额）：如出现则每项须恰好 4 个选项字符串且前缀 A.-D."
@@ -419,6 +394,7 @@ public class PracticePaperAgentOrchestrator {
                 【效率与一致性】若合并稿已基本满足下列配额与题型规范，请只在违反处做**最小必要修订**（补缺、删错、改 type/options/answer），避免对全部题干无意义地整段重写，以保留合并专家已对齐的表述。
                 
                 【硬性配额】主题概要：%s ； quotas=%s ；总题 **%d**；各题型条数必须与 quotas 完全一致。
+                【题量刚性】questions 数组长度必须与「总题」一致；多于须删、少于须补。**禁止**无故固定为 10 道题。
                 - type 只允许 `choice`、`scenario`、`short`
                 %s
                 - `scenario`、`short` **禁止** `options`
@@ -437,7 +413,6 @@ public class PracticePaperAgentOrchestrator {
                 .instruction(instruction)
                 .outputKey(OUT_FINAL)
                 .includeContents(true)
-                .hooks(new PracticeAgentTimingModelHook(timingRecorder, AGENT_PAPER_REVIEWER))
                 .enableLogging(true)
                 .build();
     }

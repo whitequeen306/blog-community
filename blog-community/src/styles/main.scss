@@ -27,6 +27,7 @@ body {
   --paper-2: #e2d6bf;
   --ink: #0e1117;
   --text: rgba(239, 231, 214, 0.86);
+  --text-main: var(--text);
   --text-dim: rgba(239, 231, 214, 0.66);
   --text-faint: rgba(239, 231, 214, 0.45);
   --line: rgba(239, 231, 214, 0.16);
@@ -163,6 +164,72 @@ a {
   --el-tag-border-color: var(--line);
   --el-tag-text-color: rgba(239, 231, 214, 0.85);
   border-radius: var(--radius-pill);
+}
+
+/* Select 下拉层挂在 body，须全局写；避免白底弹层 */
+.el-select__popper.el-popper {
+  --el-bg-color-overlay: var(--surface-2);
+  --el-border-color-light: var(--line);
+  --el-text-color-regular: var(--text);
+  --el-text-color-primary: var(--text);
+  --el-fill-color-light: rgba(25, 179, 165, 0.14);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-soft);
+}
+
+.el-select__popper .el-select-dropdown,
+.el-select-dropdown {
+  background-color: var(--surface-2) !important;
+}
+
+.el-select-dropdown__item {
+  color: var(--text);
+}
+
+.el-select-dropdown__item.is-hovering,
+.el-select-dropdown__item:hover {
+  background-color: rgba(25, 179, 165, 0.12) !important;
+}
+
+.el-select-dropdown__item.is-selected {
+  color: var(--accent-2);
+  font-weight: 600;
+  background-color: rgba(25, 179, 165, 0.08) !important;
+}
+
+.el-select-dropdown__empty {
+  color: var(--text-dim);
+}
+
+.el-select__popper .el-popper__arrow::before {
+  background: var(--surface-2) !important;
+  border: 1px solid var(--line) !important;
+}
+
+/* 分段式 radio-button：去掉默认「未选白底」，与暗色编辑部一致（页内 .paper-list-tabs、.mode-switch 等仍可覆盖） */
+.el-radio-button__inner {
+  background-color: rgba(12, 14, 18, 0.72);
+  border-color: var(--line);
+  color: var(--text-dim);
+  box-shadow: none !important;
+}
+
+.el-radio-button__original-radio:checked + .el-radio-button__inner {
+  background-color: rgba(25, 179, 165, 0.88);
+  border-color: rgba(25, 179, 165, 0.42);
+  color: var(--ink);
+  box-shadow: none !important;
+}
+
+.el-radio-button__original-radio:checked + .el-radio-button__inner:hover {
+  background-color: rgba(25, 179, 165, 0.95);
+  color: var(--ink);
+}
+
+.el-radio-button:first-child .el-radio-button__inner {
+  border-left-color: var(--line);
 }
 
 /* layout helpers — 宽屏尽量铺满视口，仅保留窄边距 */

@@ -5,8 +5,13 @@ import { UploadFilled } from '@element-plus/icons-vue'
 
 import api, { shouldSilenceError } from '@/api'
 
+/** 避免「挂载拉列表」与「上传后刷新」并发时后者被 return 掉，导致一直显示暂无文档 */
+let docsLoadGen = 0
+let docsLoadInflight = 0
+
 const state = reactive({
   loadingDocs: false,
+  uploadingDoc: false,
   docs: [],
   page: 1,
   size: 10,
@@ -39,12 +44,15 @@ function scrollChatToBottom() {
 }
 
 async function loadDocs({ reset = false } = {}) {
-  if (state.loadingDocs) return
+  if (state.loadingDocs && !reset) return
+  const gen = ++docsLoadGen
+  docsLoadInflight += 1
   state.loadingDocs = true
   try {
     const page = reset ? 1 : state.page
     const { data } = await api.get('/assistant/documents', { params: { page, size: state.size } })
     if (data.code !== 0) throw new Error(data.message || '加载失败')
+    if (gen !== docsLoadGen) return
     const payload = data.data || {}
     const list = payload.list || []
     state.docs = reset ? list : [...state.docs, ...list]
@@ -55,7 +63,11 @@ async function loadDocs({ reset = false } = {}) {
     if (shouldSilenceError(e)) return
     ElMessage.error(extractApiErrorMessage(e, '加载失败'))
   } finally {
-    state.loadingDocs = false
+    docsLoadInflight -= 1
+    if (docsLoadInflight <= 0) {
+      docsLoadInflight = 0
+      state.loadingDocs = false
+    }
   }
 }
 
@@ -117,7 +129,13 @@ async function newSession() {
   }
 }
 
+function uploadFileName(raw) {
+  const f = raw?.raw ?? raw
+  return f?.name || raw?.name || '文档.md'
+}
+
 async function onUpload({ file }) {
+  state.uploadingDoc = true
   const fd = new FormData()
   fd.append('file', file)
   try {
@@ -126,11 +144,39 @@ async function onUpload({ file }) {
       timeout: 120_000,
     })
     if (data.code !== 0) throw new Error(data.message || '上传失败')
-    ElMessage.success('文档已接收，处理完成后即可用于问答')
+    const meta = data.data || {}
+    const id = meta.documentId
+    const st = meta.status || 'processing'
+    if (id != null) {
+      const name = uploadFileName(file)
+      const rest = state.docs.filter((d) => d.id !== id)
+      state.docs = [
+        {
+          id,
+          originName: name,
+          mimeType: 'text/markdown',
+          status: st,
+          fileId: meta.fileId,
+          createTime: new Date().toISOString(),
+        },
+        ...rest,
+      ]
+    }
+    if (st === 'ready') {
+      ElMessage.success('文档已解析并入库，可开始检索问答')
+    } else if (st === 'failed') {
+      ElMessage.warning('文档已保存但解析失败，请查看列表状态或更换文件后重试')
+    } else {
+      ElMessage.success('文档已接收，正在入库…')
+    }
+    // 上传接口已同步跑完解析；「写入索引」文案只覆盖 HTTP 阶段，列表刷新用 loadingDocs
+    state.uploadingDoc = false
     await loadDocs({ reset: true })
   } catch (e) {
     if (shouldSilenceError(e)) return
     ElMessage.error(extractApiErrorMessage(e, '上传失败'))
+  } finally {
+    state.uploadingDoc = false
   }
 }
 
@@ -278,22 +324,34 @@ onMounted(async () => {
 
         <section class="paper-card rise-in panel">
           <h3>上传文档</h3>
-          <el-upload drag :show-file-list="false" :http-request="onUpload" accept=".md,.markdown">
+          <el-upload
+            drag
+            :show-file-list="false"
+            :disabled="state.uploadingDoc"
+            :http-request="onUpload"
+            accept=".md,.markdown"
+          >
             <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
             <div class="el-upload__text">拖拽 Markdown 到此处，或 <em>点击选择</em></div>
             <template #tip>
               <p class="upload-tip">
                 仅支持 <strong>.md</strong>（UTF-8）。其它格式请先转为 Markdown 后再上传。
               </p>
+              <p v-if="state.uploadingDoc" class="upload-busy">正在上传…</p>
             </template>
           </el-upload>
 
           <div v-loading="state.loadingDocs" class="doc-list">
-            <div v-if="!state.docs.length && !state.loadingDocs" class="empty">暂无文档。</div>
+            <div v-if="!state.docs.length && !state.loadingDocs && !state.uploadingDoc" class="empty">暂无文档。</div>
             <div v-for="d in state.docs" :key="d.id" class="doc-row">
               <div class="doc-meta">
                 <span class="name">{{ d.originName }}</span>
-                <span class="status">{{ d.status }}</span>
+                <span class="doc-status-wrap">
+                  <el-tag v-if="d.status === 'ready'" type="success" size="small" effect="plain">已就绪</el-tag>
+                  <el-tag v-else-if="d.status === 'processing'" type="warning" size="small" effect="plain" class="tag-pulse">解析中</el-tag>
+                  <el-tag v-else-if="d.status === 'failed'" type="danger" size="small" effect="plain">失败</el-tag>
+                  <el-tag v-else size="small" effect="plain">{{ d.status }}</el-tag>
+                </span>
               </div>
               <el-button size="small" type="danger" plain @click="removeDoc(d)">删除</el-button>
             </div>
@@ -500,6 +558,11 @@ onMounted(async () => {
   font-size: 12px;
   color: var(--text-dim);
 }
+.upload-busy {
+  margin-top: 6px;
+  font-size: 13px;
+  color: rgba(25, 179, 165, 0.95);
+}
 .doc-list {
   margin-top: 16px;
   display: grid;
@@ -527,9 +590,23 @@ onMounted(async () => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.doc-meta .status {
-  font-size: 12px;
-  color: var(--text-dim);
+.doc-status-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.tag-pulse {
+  animation: rag-status-pulse 1.2s ease-in-out infinite;
+}
+@keyframes rag-status-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.65;
+  }
 }
 .empty {
   font-size: 13px;

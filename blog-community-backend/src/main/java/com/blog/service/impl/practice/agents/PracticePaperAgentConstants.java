@@ -15,7 +15,7 @@ public final class PracticePaperAgentConstants {
     public static final String MERGED_DRAFT_KEY = "draft_questions_merged";
     public static final String OUT_FINAL = "practice_final_questions_json";
 
-    /** ReactAgent.name 标识（与耗时汇总键名一致） */
+    /** ReactAgent.name 标识 */
     public static final String AGENT_CHOICE_SPECIALIST = "practice_choice_specialist";
     public static final String AGENT_SCENARIO_SPECIALIST = "practice_scenario_specialist";
     public static final String AGENT_SHORT_SPECIALIST = "practice_short_specialist";

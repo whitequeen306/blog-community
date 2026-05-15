@@ -10,6 +10,8 @@ import com.blog.dto.PageResult;
 import com.blog.dto.Result;
 import com.blog.dto.vo.practice.PracticeGradeDetailVO;
 import com.blog.dto.vo.practice.PracticeGradeResultVO;
+import com.blog.dto.vo.practice.PracticeMistakePaperAggRow;
+import com.blog.dto.vo.practice.PracticeMistakePaperSummaryVO;
 import com.blog.dto.vo.practice.PracticeMistakeVO;
 import com.blog.dto.vo.practice.PracticeQuestionVO;
 import com.blog.entity.practice.PracticeMistake;
@@ -19,6 +21,7 @@ import com.blog.mapper.practice.PracticePaperMapper;
 import com.blog.service.FileService;
 import com.blog.service.PracticeMistakeBookService;
 import com.blog.service.PracticeService;
+import com.blog.service.impl.practice.PracticeChoiceAnswer;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -29,6 +32,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -191,14 +195,102 @@ public class PracticeMistakeBookServiceImpl implements PracticeMistakeBookServic
         Long uid = StpUtil.getLoginIdAsLong();
         List<PracticeMistakeVO> rows = listMineForExport(paperIdFilter);
         String now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
-        StringBuilder md = new StringBuilder();
-        md.append("# 练习室错题本导出\n\n");
-        md.append("- **用户 ID**：").append(uid).append("\n");
-        md.append("- **生成时间**：").append(now).append("\n");
+        StringBuilder header = new StringBuilder();
+        header.append("# 练习室错题本导出\n\n");
+        header.append("- **用户 ID**：").append(uid).append("\n");
+        header.append("- **生成时间**：").append(now).append("\n");
+        header.append("- **导出范围**：");
         if (paperIdFilter != null) {
-            md.append("- **试卷筛选**：paperId=").append(paperIdFilter).append("\n");
+            header.append("已筛选试卷 paperId=").append(paperIdFilter);
+        } else {
+            header.append("全部错题");
         }
-        md.append("\n---\n\n");
+        header.append("\n\n---\n\n");
+        String fileName = "practice-mistake-book-" + uid + "-" + System.currentTimeMillis() + ".md";
+        return uploadMarkdownBytes(uid, fileName, header.toString() + renderMistakeRowsMarkdown(rows));
+    }
+
+    @Override
+    public Result<Object> exportMyMistakesMarkdownByIds(List<Long> ids) throws Exception {
+        if (ids == null || ids.isEmpty()) {
+            return Result.error(400, "请选择要导出的错题");
+        }
+        LinkedHashSet<Long> ordered = new LinkedHashSet<>();
+        for (Long id : ids) {
+            if (id != null && id > 0) {
+                ordered.add(id);
+                if (ordered.size() >= 200) {
+                    break;
+                }
+            }
+        }
+        if (ordered.isEmpty()) {
+            return Result.error(400, "无效的错题编号");
+        }
+        Long uid = StpUtil.getLoginIdAsLong();
+        List<Long> idList = new ArrayList<>(ordered);
+        List<PracticeMistakeVO> rows = listMineByIdsForExport(uid, idList);
+        if (rows.isEmpty()) {
+            return Result.error(400, "没有可导出的记录，所选错题可能已删除或无权访问");
+        }
+        String now = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"));
+        StringBuilder header = new StringBuilder();
+        header.append("# 练习室错题本导出（勾选）\n\n");
+        header.append("- **用户 ID**：").append(uid).append("\n");
+        header.append("- **生成时间**：").append(now).append("\n");
+        header.append("- **导出范围**：勾选导出，共 ").append(rows.size()).append(" 条（与请求 id 顺序一致；无效 id 已跳过）\n");
+        header.append("\n---\n\n");
+        String fileName = "practice-mistake-selected-" + uid + "-" + System.currentTimeMillis() + ".md";
+        return uploadMarkdownBytes(uid, fileName, header.toString() + renderMistakeRowsMarkdown(rows));
+    }
+
+    @Override
+    public Result<Object> listPapersWithMistakes() {
+        Long uid = StpUtil.getLoginIdAsLong();
+        List<PracticeMistakePaperAggRow> aggs = practiceMistakeMapper.aggregateMistakesByPaper(uid);
+        if (aggs.isEmpty()) {
+            return Result.ok(List.of());
+        }
+        Set<Long> paperIds = aggs.stream()
+                .map(PracticeMistakePaperAggRow::getPaperId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        List<PracticePaper> papers = practicePaperMapper.selectList(new LambdaQueryWrapper<PracticePaper>()
+                .eq(PracticePaper::getUserId, uid)
+                .in(PracticePaper::getId, paperIds));
+        Map<Long, String> topicById = papers.stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toMap(
+                        PracticePaper::getId,
+                        p -> StrUtil.blankToDefault(p.getTopic(), ""),
+                        (a, b) -> a));
+        List<PracticeMistakePaperSummaryVO> out = new ArrayList<>();
+        for (PracticeMistakePaperAggRow a : aggs) {
+            if (a.getPaperId() == null) {
+                continue;
+            }
+            PracticeMistakePaperSummaryVO vo = new PracticeMistakePaperSummaryVO();
+            vo.setPaperId(a.getPaperId());
+            vo.setPaperTopic(topicById.getOrDefault(a.getPaperId(), ""));
+            vo.setMistakeCount(a.getMistakeCount() == null ? 0 : a.getMistakeCount().intValue());
+            vo.setLastMistakeTime(a.getLastMistakeTime());
+            out.add(vo);
+        }
+        return Result.ok(out);
+    }
+
+    private Result<Object> uploadMarkdownBytes(Long uid, String fileName, String fullMd) throws Exception {
+        byte[] bytes = fullMd.getBytes(StandardCharsets.UTF_8);
+        Long fileId = fileService.uploadBytes(bytes, fileName, "text/markdown; charset=utf-8", uid, "practice-mistake-export").getId();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("fileId", fileId);
+        data.put("fileName", fileName);
+        data.put("downloadUrl", "/api/file/download/" + fileId);
+        return Result.ok(data);
+    }
+
+    private String renderMistakeRowsMarkdown(List<PracticeMistakeVO> rows) {
+        StringBuilder md = new StringBuilder();
         int seq = 1;
         for (PracticeMistakeVO r : rows) {
             md.append("## ").append(seq++).append(". （卷 ").append(r.getPaperId()).append(" 第 ").append(r.getQuestionNo()).append(" 题）\n\n");
@@ -223,15 +315,29 @@ public class PracticeMistakeBookServiceImpl implements PracticeMistakeBookServic
         if (rows.isEmpty()) {
             md.append("_（暂无错题记录）_\n");
         }
-        byte[] bytes = md.toString().getBytes(StandardCharsets.UTF_8);
-        String fileName = "practice-mistake-book-" + uid + "-" + System.currentTimeMillis() + ".md";
-        Long fileId = fileService.uploadBytes(bytes, fileName, "text/markdown; charset=utf-8", uid, "practice-mistake-export").getId();
+        return md.toString();
+    }
 
-        Map<String, Object> data = new LinkedHashMap<>();
-        data.put("fileId", fileId);
-        data.put("fileName", fileName);
-        data.put("downloadUrl", "/api/file/download/" + fileId);
-        return Result.ok(data);
+    private List<PracticeMistakeVO> listMineByIdsForExport(Long uid, List<Long> idsOrdered) {
+        if (idsOrdered == null || idsOrdered.isEmpty()) {
+            return List.of();
+        }
+        List<PracticeMistake> found = practiceMistakeMapper.selectList(new LambdaQueryWrapper<PracticeMistake>()
+                .eq(PracticeMistake::getUserId, uid)
+                .in(PracticeMistake::getId, idsOrdered));
+        Map<Long, PracticeMistake> byId = found.stream()
+                .filter(Objects::nonNull)
+                .collect(Collectors.toMap(PracticeMistake::getId, e -> e, (a, b) -> a));
+        List<PracticeMistakeVO> out = new ArrayList<>();
+        for (Long id : idsOrdered) {
+            PracticeMistake e = byId.get(id);
+            if (e != null) {
+                out.add(toVo(e));
+            }
+        }
+        attachPaperTopics(uid, out);
+        enrichMistakeOptionsFromPaper(out);
+        return out;
     }
 
     @Override
@@ -275,7 +381,7 @@ public class PracticeMistakeBookServiceImpl implements PracticeMistakeBookServic
                 }
             }
             if (StrUtil.isBlank(v.getCorrectAnswer()) && StrUtil.isNotBlank(q.getAnswer())) {
-                String letter = PracticeGradingServiceImpl.extractChoiceLetter(q.getAnswer());
+                String letter = PracticeChoiceAnswer.extractLetter(q.getAnswer());
                 v.setCorrectAnswer(StrUtil.isNotBlank(letter) ? letter : q.getAnswer().trim());
             }
         }

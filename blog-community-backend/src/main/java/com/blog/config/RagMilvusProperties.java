@@ -29,4 +29,9 @@ public class RagMilvusProperties {
 
     /** Milvus Lite / 云上 URI；若配置了则优先于 host:port */
     private String uri = "";
+
+    /**
+     * 两次 flush 之间的最小间隔（毫秒）。托管 Milvus 常见约 0.1 QPS（≈10s/次），默认略放宽以降低边界竞态。
+     */
+    private long minFlushIntervalMs = 12_000L;
 }

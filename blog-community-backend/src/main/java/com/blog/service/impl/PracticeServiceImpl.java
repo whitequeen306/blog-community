@@ -22,6 +22,7 @@ import com.blog.mapper.practice.PracticeGradeRecordMapper;
 import com.blog.mapper.practice.PracticePaperMapper;
 import com.blog.service.FileService;
 import com.blog.service.PracticeService;
+import com.blog.service.impl.practice.PracticeChoiceAnswer;
 import com.blog.service.impl.practice.PracticePaperRenderer;
 import com.blog.service.impl.practice.agents.PracticePaperAgentOrchestrator;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
@@ -311,13 +312,20 @@ public class PracticeServiceImpl implements PracticeService {
         String content = requestPaperViaAgents(topic, difficulty, includeAnswers, typeTargets);
         List<PracticeQuestionVO> parsed = parseQuestionPayload(content);
         rebalanceQuestionTypes(parsed, typeTargets);
-        if (isValidQuestions(parsed, count, selectedTypes, includeAnswers, typeTargets)) return parsed;
-        log.warn("[practice] 首次校验未通过，重试整卷编排 pipeline");
+        trimExcessQuestions(parsed, count, typeTargets);
+        String firstFail = describeQuestionValidationFailure(parsed, count, selectedTypes, includeAnswers, typeTargets);
+        if (firstFail == null) {
+            return parsed;
+        }
+        log.warn("[practice] 首次出题校验未通过，将重试 pipeline。原因: {}", firstFail);
         String retryContent = requestPaperViaAgents(topic, difficulty, includeAnswers, typeTargets);
         List<PracticeQuestionVO> retried = parseQuestionPayload(retryContent);
         rebalanceQuestionTypes(retried, typeTargets);
-        if (!isValidQuestions(retried, count, selectedTypes, includeAnswers, typeTargets)) {
-            throw new IllegalStateException("模型输出格式不符合要求");
+        trimExcessQuestions(retried, count, typeTargets);
+        String retryFail = describeQuestionValidationFailure(retried, count, selectedTypes, includeAnswers, typeTargets);
+        if (retryFail != null) {
+            log.warn("[practice] 重试后仍校验未通过: {}", retryFail);
+            throw new IllegalStateException("模型输出格式不符合要求: " + retryFail);
         }
         return retried;
     }
@@ -335,27 +343,81 @@ public class PracticeServiceImpl implements PracticeService {
         }
     }
 
-    private boolean isValidQuestions(
+    /**
+     * 模型终审常默认输出 10 题；在仅含单题型时 {@link #rebalanceQuestionTypes} 无法消化超量。
+     * 从超出配额的题型中从后往前删题，直至总题数等于 count。
+     */
+    private static void trimExcessQuestions(List<PracticeQuestionVO> questions, int count, Map<String, Integer> typeTargets) {
+        if (questions == null || questions.isEmpty() || typeTargets == null || typeTargets.isEmpty()) {
+            return;
+        }
+        int guard = 0;
+        while (questions.size() > count && guard++ < 256) {
+            Map<String, Long> freq = questions.stream()
+                    .collect(Collectors.groupingBy(PracticeQuestionVO::getType, Collectors.counting()));
+            boolean removed = false;
+            for (int i = questions.size() - 1; i >= 0; i--) {
+                PracticeQuestionVO q = questions.get(i);
+                if (q == null) {
+                    questions.remove(i);
+                    removed = true;
+                    break;
+                }
+                String t = q.getType();
+                long f = freq.getOrDefault(t, 0L);
+                int tgt = typeTargets.getOrDefault(t, 0);
+                if (f > tgt) {
+                    questions.remove(i);
+                    removed = true;
+                    break;
+                }
+            }
+            if (!removed) {
+                questions.remove(questions.size() - 1);
+            }
+        }
+    }
+
+    /**
+     * @return null 表示通过；否则为首个未通过项的简短说明（用于日志与 errorMessage）
+     */
+    private String describeQuestionValidationFailure(
             List<PracticeQuestionVO> questions,
             int count,
             List<String> selectedTypes,
             boolean includeAnswers,
             Map<String, Integer> typeTargets) {
-        if (questions == null || questions.size() != count) return false;
+        if (questions == null || questions.size() != count) {
+            return "题数不符(期望" + count + ",实际" + (questions == null ? "null" : questions.size()) + ")";
+        }
+        int idx = 0;
         for (PracticeQuestionVO q : questions) {
-            if (q == null || !PracticeConstants.SUPPORTED_TYPES.contains(q.getType())) return false;
-            if (!selectedTypes.contains(q.getType())) return false;
-            if (StrUtil.isBlank(q.getStem())) return false;
+            idx++;
+            if (q == null || !PracticeConstants.SUPPORTED_TYPES.contains(q.getType())) {
+                return "第" + idx + "题:type非法或空";
+            }
+            if (!selectedTypes.contains(q.getType())) {
+                return "第" + idx + "题:type未在选用范围内";
+            }
+            if (StrUtil.isBlank(q.getStem())) {
+                return "第" + idx + "题:题干为空";
+            }
             if (PracticeConstants.TYPE_CHOICE.equals(q.getType())
                     && (q.getOptions() == null || q.getOptions().size() != 4)) {
-                return false;
+                return "第" + idx + "题:选择题须4个选项";
             }
             if ((PracticeConstants.TYPE_SCENARIO.equals(q.getType()) || PracticeConstants.TYPE_SHORT.equals(q.getType()))
                     && q.getOptions() != null && !q.getOptions().isEmpty()) {
-                return false;
+                return "第" + idx + "题:情景/简答不得含options";
             }
-            if (includeAnswers && StrUtil.isBlank(q.getAnswer())) return false;
-            // 闭卷不落开放题标答到卷面 JSON，但选择题标答需保留供机判与已判卷预览；下载 Markdown 仍由 PracticePaperRenderer 控制是否写出。
+            if (includeAnswers && StrUtil.isBlank(q.getAnswer())) {
+                return "第" + idx + "题:含答案模式下标答为空";
+            }
+            if (PracticeConstants.TYPE_CHOICE.equals(q.getType())) {
+                if (StrUtil.isBlank(PracticeChoiceAnswer.extractLetter(q.getAnswer()))) {
+                    return "第" + idx + "题:选择题无可解析字母标答";
+                }
+            }
             if (!includeAnswers && StrUtil.isNotBlank(q.getAnswer())
                     && !PracticeConstants.TYPE_CHOICE.equals(q.getType())) {
                 q.setAnswer(null);
@@ -365,11 +427,11 @@ public class PracticeServiceImpl implements PracticeService {
             Map<String, Long> freq = questions.stream().collect(Collectors.groupingBy(PracticeQuestionVO::getType, Collectors.counting()));
             for (Map.Entry<String, Integer> e : typeTargets.entrySet()) {
                 if (!Objects.equals(freq.getOrDefault(e.getKey(), 0L), Long.valueOf(e.getValue()))) {
-                    return false;
+                    return "题型计数不符(" + e.getKey() + "期望" + e.getValue() + ",实际" + freq.getOrDefault(e.getKey(), 0L) + ")";
                 }
             }
         }
-        return true;
+        return null;
     }
 
     private List<PracticeQuestionVO> parseQuestionPayload(String raw) {
@@ -384,30 +446,7 @@ public class PracticeServiceImpl implements PracticeService {
             for (Object item : arr) {
                 JSONObject obj = JSONUtil.parseObj(item);
                 PracticeQuestionVO q = new PracticeQuestionVO();
-                String normalizedType = normalizeType(obj.getStr("type"));
-                q.setType(normalizedType);
-                // 模型常对 choice/short 输出 question，对 scenario 输出 stem；统一落到 stem
-                String stem = StrUtil.blankToDefault(obj.getStr("stem"), "").trim();
-                if (StrUtil.isBlank(stem)) {
-                    stem = StrUtil.blankToDefault(obj.getStr("question"), "").trim();
-                }
-                q.setStem(stem);
-                List<String> optionList = optionsFromQuestionJson(obj.getJSONArray("options"));
-                // 选择题常见另一种形态：四项在顶级键 A/B/C/D，而非 options 数组
-                if (PracticeConstants.TYPE_CHOICE.equals(normalizedType)
-                        && (optionList == null || optionList.size() != 4)) {
-                    List<String> fromLetters = choiceOptionsFromLetterKeys(obj);
-                    if (fromLetters != null) {
-                        optionList = fromLetters;
-                    }
-                }
-                if (optionList != null && !optionList.isEmpty()) {
-                    q.setOptions(optionList);
-                }
-                q.setAnswer(StrUtil.blankToDefault(obj.getStr("answer"), "").trim());
-                if (q.getAnswer().isBlank()) {
-                    q.setAnswer(null);
-                }
+                applyCommonQuestionFieldsFromJson(obj, q);
                 list.add(q);
             }
             int idx = 1;
@@ -627,16 +666,78 @@ public class PracticeServiceImpl implements PracticeService {
                 JSONObject obj = JSONUtil.parseObj(item);
                 PracticeQuestionVO q = new PracticeQuestionVO();
                 q.setNo(idx++);
-                q.setType(obj.getStr("type"));
-                q.setStem(obj.getStr("stem"));
-                JSONArray options = obj.getJSONArray("options");
-                if (options != null) q.setOptions(options.stream().map(String::valueOf).toList());
-                q.setAnswer(obj.getStr("answer"));
+                applyCommonQuestionFieldsFromJson(obj, q);
                 out.add(q);
             }
             return out;
         } catch (Exception ignored) {
             return List.of();
         }
+    }
+
+    /**
+     * 从出题 JSON 填充题型、题干、选项、标答；与 {@link #parseQuestionPayload} 逻辑一致，供落库后再解析（判卷、错题本）使用。
+     */
+    private void applyCommonQuestionFieldsFromJson(JSONObject obj, PracticeQuestionVO q) {
+        String normalizedType = normalizeType(obj.getStr("type"));
+        q.setType(normalizedType);
+        String stem = StrUtil.blankToDefault(obj.getStr("stem"), "").trim();
+        if (StrUtil.isBlank(stem)) {
+            stem = StrUtil.blankToDefault(obj.getStr("question"), "").trim();
+        }
+        q.setStem(stem);
+        List<String> optionList = optionsFromQuestionJson(obj.getJSONArray("options"));
+        if (PracticeConstants.TYPE_CHOICE.equals(normalizedType)
+                && (optionList == null || optionList.size() != 4)) {
+            List<String> fromLetters = choiceOptionsFromLetterKeys(obj);
+            if (fromLetters != null) {
+                optionList = fromLetters;
+            }
+        }
+        if (optionList != null && !optionList.isEmpty()) {
+            q.setOptions(optionList);
+        }
+        String ans = resolveChoiceAnswerRaw(obj).trim();
+        q.setAnswer(ans.isEmpty() ? null : ans);
+    }
+
+    /** 合并多种常见键上的选择题标答（含 0–3 或 1–4 数字下标）。 */
+    private static String resolveChoiceAnswerRaw(JSONObject obj) {
+        if (obj == null) {
+            return "";
+        }
+        Object ansObj = obj.get("answer");
+        if (ansObj instanceof Number num) {
+            int idx = num.intValue();
+            if (idx >= 0 && idx <= 3) {
+                return String.valueOf((char) ('A' + idx));
+            }
+            if (idx >= 1 && idx <= 4) {
+                return String.valueOf((char) ('A' + (idx - 1)));
+            }
+        }
+        String a = StrUtil.blankToDefault(obj.getStr("answer"), "").trim();
+        if (!a.isEmpty()) {
+            return a;
+        }
+        a = StrUtil.blankToDefault(obj.getStr("correctAnswer"), "").trim();
+        if (!a.isEmpty()) {
+            return a;
+        }
+        a = StrUtil.blankToDefault(obj.getStr("correct"), "").trim();
+        if (!a.isEmpty()) {
+            return a;
+        }
+        Object n = obj.get("correctIndex");
+        if (n instanceof Number num2) {
+            int idx = num2.intValue();
+            if (idx >= 0 && idx <= 3) {
+                return String.valueOf((char) ('A' + idx));
+            }
+            if (idx >= 1 && idx <= 4) {
+                return String.valueOf((char) ('A' + (idx - 1)));
+            }
+        }
+        return "";
     }
 }

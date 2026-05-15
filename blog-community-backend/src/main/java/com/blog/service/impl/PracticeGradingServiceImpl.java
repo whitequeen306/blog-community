@@ -18,6 +18,7 @@ import com.blog.entity.practice.PracticePaper;
 import com.blog.mapper.practice.PracticeGradeRecordMapper;
 import com.blog.service.PracticeGradingService;
 import com.blog.service.PracticeMistakeBookService;
+import com.blog.service.impl.practice.PracticeChoiceAnswer;
 import com.blog.service.impl.practice.agents.PracticeGradeReactAgentRunner;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import lombok.extern.slf4j.Slf4j;
@@ -35,14 +36,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 @Service
 @Slf4j
 public class PracticeGradingServiceImpl implements PracticeGradingService {
-
-    private static final Pattern LETTER_CHOICE = Pattern.compile("\\b([ABCD])\\b", Pattern.CASE_INSENSITIVE);
 
     private final PracticeServiceImpl practiceServiceImpl;
     private final PracticeGradeReactAgentRunner gradeReactAgentRunner;
@@ -255,8 +252,8 @@ public class PracticeGradingServiceImpl implements PracticeGradingService {
     }
 
     private static PracticeGradeDetailVO gradeChoiceDetail(PracticeQuestionVO q, Object userAnswerRaw, int expectedNo) {
-        String correctLetter = extractChoiceLetter(q == null ? null : q.getAnswer());
-        String userLetter = extractChoiceLetter(stringifyUserAnswer(userAnswerRaw));
+        String correctLetter = PracticeChoiceAnswer.extractLetter(q == null ? null : q.getAnswer());
+        String userLetter = PracticeChoiceAnswer.extractLetter(stringifyUserAnswer(userAnswerRaw));
         int max = PracticeConstants.CHOICE_QUESTION_MAX_SCORE;
         boolean ok = StrUtil.isNotBlank(correctLetter)
                 && correctLetter.equalsIgnoreCase(userLetter);
@@ -277,7 +274,11 @@ public class PracticeGradingServiceImpl implements PracticeGradingService {
                 : (StrUtil.isBlank(ans) ? null : ans));
         row.setScore(score);
         row.setMaxScore(max);
-        row.setFeedback("");
+        if (StrUtil.isBlank(correctLetter)) {
+            row.setFeedback("（机判：卷面缺少可解析的选择题标准答案，本题按错计分；请用「含答案出题」重新生成试卷。）");
+        } else {
+            row.setFeedback("");
+        }
         return row;
     }
 
@@ -315,29 +316,6 @@ public class PracticeGradingServiceImpl implements PracticeGradingService {
             return sb.toString().trim();
         }
         return String.valueOf(raw).trim();
-    }
-
-    /** 从模型/卷面标答文本中抽取 A–D，供机判、错题展示等复用。 */
-    public static String extractChoiceLetter(String raw) {
-        if (StrUtil.isBlank(raw)) return "";
-        String s = raw.trim().toUpperCase(Locale.ROOT);
-        Matcher matcher = LETTER_CHOICE.matcher(s);
-        if (matcher.find()) {
-            return matcher.group(1).toUpperCase(Locale.ROOT);
-        }
-        String compact = s.replaceAll("\\s+", "");
-        int i = compact.indexOf('（');
-        if (i >= 0) {
-            int j = compact.indexOf('）', i);
-            if (j > i) {
-                Matcher inner = LETTER_CHOICE.matcher(compact.substring(i, j));
-                if (inner.find()) return inner.group(1).toUpperCase(Locale.ROOT);
-            }
-        }
-        for (char c : new char[]{'A', 'B', 'C', 'D'}) {
-            if (s.indexOf(c) >= 0) return String.valueOf(c);
-        }
-        return "";
     }
 
     /** 校验并解析模型对开放题的明细；返回 questionIndex -> row */

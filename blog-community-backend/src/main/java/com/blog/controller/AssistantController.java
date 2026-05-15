@@ -40,7 +40,13 @@ public class AssistantController {
     public Result<Object> upload(@RequestParam("file") MultipartFile file) {
         try {
             Long uid = StpUtil.getLoginIdAsLong();
+            String fn = file.getOriginalFilename();
+            long bytes = file.getSize();
+            log.info("[assistant/rag] HTTP 收到上传 userId={} name={} sizeBytes={}", uid, fn, bytes);
+            long t0 = System.nanoTime();
             AssistantDocument doc = assistantDocumentService.ingestUpload(uid, file);
+            long wallMs = (System.nanoTime() - t0) / 1_000_000L;
+            log.info("[assistant/rag] HTTP 上传处理结束 userId={} documentId={} status={} wallMs={}", uid, doc.getId(), doc.getStatus(), wallMs);
             Map<String, Object> data = new LinkedHashMap<>();
             data.put("documentId", doc.getId());
             data.put("status", doc.getStatus());

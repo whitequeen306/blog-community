@@ -14,8 +14,8 @@
 - 根目录：`blog-community`
 - 技术栈：Vue 3 + Vite + Pinia + Vue Router + Element Plus + Axios + Sass + Marked + highlight.js
 - 关键目录：
-  - `blog-community/src/views`：页面（首页、详情、热门、关注、发布、登录、个人中心、他人主页等）
-  - `blog-community/src/components`：通用组件（文章卡片、登录弹窗、底部导航、Markdown 编辑器、AI 助手等；首页/热门另有漂浮热点展示组件）
+  - `blog-community/src/views`：页面（首页、详情、热门、关注、发布、登录、个人中心、他人主页、**AI 练习室**、**错题本**、**文档助教（RAG）** 等）
+  - `blog-community/src/components`：通用组件（文章卡片、登录弹窗、底部导航、Markdown 编辑器、漂浮热点展示等）
   - `blog-community/src/api`：请求封装与拦截器
   - `blog-community/src/stores`：用户状态（token、VIP 状态等）
   - `blog-community/src/router`：路由与登录守卫
@@ -23,7 +23,7 @@
 ### 后端（Spring Boot）
 
 - 根目录：`blog-community-backend`
-- 技术栈：Spring Boot 3 + MyBatis-Plus + MySQL + Redis + Redisson + Sa-Token(JWT) + Spring AI + Hutool
+- 技术栈：Spring Boot 3 + MyBatis-Plus + MySQL + Redis + Redisson + Sa-Token(JWT) + **Spring AI（DashScope / 阿里云）** + **Spring AI Alibaba Graph（练习室多智能体出题）** + MinIO + **Milvus（可选，文档助教 RAG）** + Hutool
 - 关键目录：
   - `blog-community-backend/src/main/java/com/blog/controller`：HTTP 接口入口
   - `blog-community-backend/src/main/java/com/blog/service`：业务接口与实现
@@ -47,11 +47,10 @@
 
 1. 进入 `blog-community`
 2. 执行 `npm install`
-3. 执行 `npm run dev`
+3. 执行 `npm run dev`（`vite.config.js` 已将 `/api` **代理到** `http://localhost:8084`，需先启动后端）
 
 ---
 
 ## 接口文档位置
 
-- 后端完整接口列表请看：`blog-community-backend/README.md`
-- 该文件已与当前 Controller 代码保持一致，包含接口用途与鉴权说明。
+- 后端完整接口列表请看：`blog-community-backend/README.md`（已与当前 `controller` 包下路由对齐，含 **文件**、**练习室/错题本**、**文档助教 RAG** 等）。

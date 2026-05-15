@@ -33,5 +33,13 @@ public interface PracticeMistakeBookService {
      */
     Result<Object> exportMyMistakesMarkdown(Long paperIdFilter) throws Exception;
 
+    /**
+     * 仅导出当前用户名下、且 id 在列表中的错题（顺序与 ids 中首次出现顺序一致）；非法或他人 id 自动跳过。
+     */
+    Result<Object> exportMyMistakesMarkdownByIds(List<Long> ids) throws Exception;
+
+    /** 按试卷聚合：仅返回当前用户仍有错题的试卷及条数、最近错题时间。 */
+    Result<Object> listPapersWithMistakes();
+
     List<PracticeMistakeVO> listMineForExport(Long paperIdFilter);
 }

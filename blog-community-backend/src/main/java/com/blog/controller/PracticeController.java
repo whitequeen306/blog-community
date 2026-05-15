@@ -2,6 +2,7 @@ package com.blog.controller;
 
 import com.blog.dto.Result;
 import com.blog.dto.practice.PracticeMistakeBatchDeleteDTO;
+import com.blog.dto.practice.PracticeMistakeBatchExportDTO;
 import com.blog.dto.practice.PracticePaperGradeDTO;
 import com.blog.dto.practice.PracticePaperGenerateDTO;
 import com.blog.entity.FileResource;
@@ -68,6 +69,12 @@ public class PracticeController {
         return practiceMistakeBookService.pageMyMistakes(page, size, paperId);
     }
 
+    /** 仅包含有错题的试卷，供错题本侧栏「按试卷」分类。 */
+    @GetMapping("/mistakes/papers")
+    public Result<Object> listMistakePapers() {
+        return practiceMistakeBookService.listPapersWithMistakes();
+    }
+
     @GetMapping("/mistakes/download")
     public Result<Object> downloadMistakes(@RequestParam(required = false) Long paperId) {
         try {
@@ -81,6 +88,16 @@ public class PracticeController {
     @PostMapping("/mistakes/batch-delete")
     public Result<Object> deleteMistakesBatch(@RequestBody @Valid PracticeMistakeBatchDeleteDTO dto) {
         return practiceMistakeBookService.deleteMyMistakesBatch(dto.getIds());
+    }
+
+    @PostMapping("/mistakes/batch-export-md")
+    public Result<Object> exportMistakesBatchMd(@RequestBody @Valid PracticeMistakeBatchExportDTO dto) {
+        try {
+            return practiceMistakeBookService.exportMyMistakesMarkdownByIds(dto.getIds());
+        } catch (Exception ex) {
+            log.error("batch export mistake md failed", ex);
+            return Result.error(500, "导出失败");
+        }
     }
 
     @DeleteMapping("/mistakes/{mistakeId}")

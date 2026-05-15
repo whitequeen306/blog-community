@@ -41,6 +41,7 @@ public class AssistantDocumentService {
 
     @Transactional(rollbackFor = Exception.class)
     public AssistantDocument ingestUpload(Long userId, MultipartFile file) throws Exception {
+        long ingestStart = System.nanoTime();
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("文件不能为空");
         }
@@ -48,7 +49,10 @@ public class AssistantDocumentService {
         if (!isMarkdownFilename(original)) {
             throw new IllegalArgumentException(MD_ONLY_MSG);
         }
+        long t0 = System.nanoTime();
         FileResource resource = fileService.uploadFile(file, userId, "assistant-rag");
+        log.info("[assistant/rag] ① MinIO 上传完成 userId={} fileId={} originName={} ms={}",
+                userId, resource.getId(), resource.getOriginName(), (System.nanoTime() - t0) / 1_000_000L);
         if (!isMarkdownFilename(StrUtil.blankToDefault(resource.getOriginName(), original))) {
             throw new IllegalArgumentException(MD_ONLY_MSG);
         }
@@ -60,6 +64,7 @@ public class AssistantDocumentService {
         doc.setStatus("processing");
         doc.setCreateTime(LocalDateTime.now());
         assistantDocumentMapper.insert(doc);
+        log.info("[assistant/rag] ② MySQL 文档行已插入 processing documentId={} userId={}", doc.getId(), userId);
         try {
             ingestFromStoredFile(doc, resource);
             AssistantDocument ok = new AssistantDocument();
@@ -67,13 +72,17 @@ public class AssistantDocumentService {
             ok.setStatus("ready");
             assistantDocumentMapper.updateById(ok);
             doc.setStatus("ready");
+            log.info("[assistant/rag] ⑧ 入库成功 documentId={} status=ready 全流程ms={}",
+                    doc.getId(), (System.nanoTime() - ingestStart) / 1_000_000L);
         } catch (Exception ex) {
-            log.warn("[assistant/rag] ingest failed docId={} reason={}", doc.getId(), ex.getMessage());
+            log.warn("[assistant/rag] ingest failed docId={} reason={}", doc.getId(), ex.getMessage(), ex);
             AssistantDocument fail = new AssistantDocument();
             fail.setId(doc.getId());
             fail.setStatus("failed");
             assistantDocumentMapper.updateById(fail);
             doc.setStatus("failed");
+            log.warn("[assistant/rag] ⑧ 入库失败 documentId={} status=failed 全流程ms={}",
+                    doc.getId(), (System.nanoTime() - ingestStart) / 1_000_000L);
         }
         return doc;
     }
@@ -123,27 +132,46 @@ public class AssistantDocumentService {
     }
 
     private void ingestFromStoredFile(AssistantDocument doc, FileResource resource) throws Exception {
+        long docId = doc.getId();
+        long uid = doc.getUserId();
+        log.info("[assistant/rag] ③ 开始解析与分块 documentId={} fileId={}", docId, resource.getId());
+        long tRead = System.nanoTime();
         String text = readMarkdownUtf8(resource);
+        log.info("[assistant/rag] ③ Markdown 读取完成 documentId={} chars={} ms={}",
+                docId, text == null ? 0 : text.length(), (System.nanoTime() - tRead) / 1_000_000L);
         if (StrUtil.isBlank(text)) {
             throw new IllegalStateException("无法解析为非空 Markdown 文本内容");
         }
+        long tChunk = System.nanoTime();
         List<String> pieces = MarkdownChunker.chunk(text);
+        log.info("[assistant/rag] ④ 主题分块完成 documentId={} chunkCount={} ms={}",
+                docId, pieces.size(), (System.nanoTime() - tChunk) / 1_000_000L);
         if (pieces.isEmpty()) {
             throw new IllegalStateException("分块结果为空");
         }
+        long tEmb = System.nanoTime();
+        log.info("[assistant/rag] ⑤ 开始 DashScope 向量（批大小≤10）documentId={} totalChunks={}", docId, pieces.size());
         List<List<Float>> vectors = ragEmbeddingClient.embedDocuments(pieces);
+        log.info("[assistant/rag] ⑤ 向量全部完成 documentId={} vectorRows={} ms={}",
+                docId, vectors.size(), (System.nanoTime() - tEmb) / 1_000_000L);
         if (vectors.size() != pieces.size()) {
             throw new IllegalStateException("向量条数与分块数不一致");
         }
-        Long uid = doc.getUserId();
-        milvusStore.deleteByDocument(uid, doc.getId());
-        assistantChunkMapper.delete(new LambdaQueryWrapper<AssistantChunk>().eq(AssistantChunk::getDocumentId, doc.getId()));
+        long tClean = System.nanoTime();
+        milvusStore.deleteByDocument(uid, docId);
+        assistantChunkMapper.delete(new LambdaQueryWrapper<AssistantChunk>().eq(AssistantChunk::getDocumentId, docId));
+        log.info("[assistant/rag] ⑥ 旧 Milvus/MySQL 分块已清理 documentId={} ms={}", docId, (System.nanoTime() - tClean) / 1_000_000L);
         String collName = milvusStore.collectionName();
-        for (int ix = 0; ix < pieces.size(); ix++) {
+        if (milvusStore.isEnabled()) {
+            milvusStore.ensureCollection();
+        }
+        long tMysqlMilvus = System.nanoTime();
+        int n = pieces.size();
+        for (int ix = 0; ix < n; ix++) {
             String piece = pieces.get(ix);
             List<Float> embedding = vectors.get(ix);
             AssistantChunk chunk = new AssistantChunk();
-            chunk.setDocumentId(doc.getId());
+            chunk.setDocumentId(docId);
             chunk.setChunkIndex(ix);
             chunk.setChunkText(piece);
             chunk.setMilvusCollection(collName);
@@ -151,8 +179,18 @@ public class AssistantDocumentService {
             assistantChunkMapper.insert(chunk);
             chunk.setMilvusVectorId(String.valueOf(chunk.getId()));
             assistantChunkMapper.updateById(chunk);
-            milvusStore.upsertChunk(chunk.getId(), uid, doc.getId(), ix, embedding);
+            milvusStore.upsertChunk(chunk.getId(), uid, docId, ix, embedding);
+            if (ix == 0 || ix == n - 1 || (ix + 1) % 20 == 0) {
+                log.info("[assistant/rag] ⑦ 写入进度 documentId={} {}/{} chunks", docId, ix + 1, n);
+            }
         }
+        if (milvusStore.isEnabled()) {
+            milvusStore.flushCollection();
+        } else {
+            log.info("[assistant/rag] ⑦ Milvus 未启用，跳过 flush documentId={}", docId);
+        }
+        log.info("[assistant/rag] ⑦ MySQL+Milvus 写入与 flush 完成 documentId={} chunks={} ms={}",
+                docId, n, (System.nanoTime() - tMysqlMilvus) / 1_000_000L);
     }
 
     private String readMarkdownUtf8(FileResource resource) throws Exception {

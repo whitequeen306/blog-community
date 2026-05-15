@@ -41,7 +41,10 @@ public class DashScopeRagEmbeddingClient implements RagEmbeddingClient {
 
     @Override
     public List<Float> embed(String text) {
+        long t0 = System.nanoTime();
+        log.debug("[assistant/rag] DashScope embedding 单条 query model={}", dash.embeddingModel());
         List<List<Float>> rows = embedBatch(List.of(StrUtil.nullToDefault(text, "")), "query");
+        log.debug("[assistant/rag] DashScope embedding 单条 query 完成 ms={}", (System.nanoTime() - t0) / 1_000_000L);
         if (rows.isEmpty()) {
             return List.of();
         }
@@ -54,9 +57,14 @@ public class DashScopeRagEmbeddingClient implements RagEmbeddingClient {
             return List.of();
         }
         List<List<Float>> all = new ArrayList<>();
+        int total = texts.size();
         for (int i = 0; i < texts.size(); i += MAX_BATCH) {
             int end = Math.min(texts.size(), i + MAX_BATCH);
+            long t0 = System.nanoTime();
+            log.info("[assistant/rag] DashScope embedding 请求 batch={}..{} of {} textType=document model={}",
+                    i + 1, end, total, dash.embeddingModel());
             all.addAll(embedBatch(texts.subList(i, end), "document"));
+            log.info("[assistant/rag] DashScope embedding 响应 batch={}..{} ms={}", i + 1, end, (System.nanoTime() - t0) / 1_000_000L);
         }
         return all;
     }

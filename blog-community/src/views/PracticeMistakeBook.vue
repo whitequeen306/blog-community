@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import api, { shouldSilenceError } from '@/api'
@@ -12,14 +12,26 @@ const state = reactive({
   hasMore: false,
   list: [],
   papersLoading: false,
-  paperOptions: [],
+  paperSummaries: [],
   filterPaperId: undefined,
 })
 
 const downloadLoading = reactive({ pending: false })
 const batchDeleting = ref(false)
+const batchExportLoading = ref(false)
 const tableRef = ref(null)
 const selectedRows = ref([])
+
+const totalMistakesInNav = computed(() =>
+  state.paperSummaries.reduce((acc, s) => acc + (Number(s.mistakeCount) || 0), 0),
+)
+
+function formatShortTime(iso) {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return String(iso).slice(0, 16)
+  return d.toLocaleString()
+}
 
 const detailVisible = ref(false)
 const detailLoading = ref(false)
@@ -38,16 +50,15 @@ function onSelectionChange(rows) {
   selectedRows.value = rows || []
 }
 
-async function loadPapersFilter() {
+async function loadPaperSummaries() {
   state.papersLoading = true
   try {
-    const { data } = await api.get('/practice/papers', { params: { page: 1, size: 100 } })
-    if (data.code !== 0) throw new Error(data.message || '加载试卷列表失败')
-    const payload = data.data || {}
-    state.paperOptions = payload.list || []
+    const { data } = await api.get('/practice/mistakes/papers')
+    if (data.code !== 0) throw new Error(data.message || '加载试卷分类失败')
+    state.paperSummaries = data.data || []
   } catch (e) {
     if (shouldSilenceError(e)) return
-    ElMessage.error(e?.message || '加载试卷列表失败')
+    ElMessage.error(e?.message || '加载试卷分类失败')
   } finally {
     state.papersLoading = false
   }
@@ -85,6 +96,11 @@ async function loadMistakes({ reset = false } = {}) {
 function onFilterChange() {
   state.page = 1
   loadMistakes({ reset: true })
+}
+
+function selectPaperFilter(paperId) {
+  state.filterPaperId = paperId ?? undefined
+  onFilterChange()
 }
 
 async function openMistakeDetail(row) {
@@ -127,6 +143,7 @@ async function removeRow(row) {
       closeDetail()
     }
     await loadMistakes({ reset: true })
+    await loadPaperSummaries()
   } catch (e) {
     if (shouldSilenceError(e)) return
     ElMessage.error(e?.message || '删除失败')
@@ -159,6 +176,7 @@ async function batchRemove() {
       closeDetail()
     }
     await loadMistakes({ reset: true })
+    await loadPaperSummaries()
   } catch (e) {
     if (shouldSilenceError(e)) return
     ElMessage.error(e?.message || '删除失败')
@@ -198,14 +216,77 @@ async function downloadExport() {
   }
 }
 
+async function batchExportSelectedMd() {
+  const ids = selectedRows.value.map((r) => r.id).filter((id) => id != null)
+  if (!ids.length) {
+    ElMessage.warning('请先勾选要导出的错题')
+    return
+  }
+  if (batchExportLoading.value) return
+  batchExportLoading.value = true
+  try {
+    const { data } = await api.post('/practice/mistakes/batch-export-md', { ids })
+    if (data.code !== 0) throw new Error(data.message || '导出失败')
+    const fileId = data.data?.fileId
+    if (!fileId) throw new Error('未返回文件编号')
+    const fileName = data.data?.fileName || `mistake-selected-${fileId}.md`
+    const blobResp = await api.get(`/file/download/${fileId}`, { responseType: 'blob' })
+    const url = URL.createObjectURL(blobResp.data)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = fileName
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+    URL.revokeObjectURL(url)
+    ElMessage.success(`已开始下载勾选 ${ids.length} 条错题的 Markdown`)
+  } catch (e) {
+    if (shouldSilenceError(e)) return
+    ElMessage.error(e?.message || '导出失败')
+  } finally {
+    batchExportLoading.value = false
+  }
+}
+
 onMounted(async () => {
-  await loadPapersFilter()
+  await loadPaperSummaries()
   await loadMistakes({ reset: true })
 })
 </script>
 
 <template>
   <div class="page mistake-book">
+    <div class="mistake-layout">
+      <aside class="paper-nav rise-in" v-loading="state.papersLoading">
+        <div class="paper-nav-title">按试卷</div>
+        <p class="paper-nav-desc">仅列出仍有错题的试卷；点击切换下方列表。</p>
+        <button
+          type="button"
+          class="paper-nav-item"
+          :class="{ active: state.filterPaperId == null || state.filterPaperId === '' }"
+          @click="selectPaperFilter(null)"
+        >
+          <span class="paper-nav-label">全部错题</span>
+          <span class="paper-nav-meta">{{ totalMistakesInNav }} 条</span>
+        </button>
+        <div class="paper-nav-list">
+          <button
+            v-for="s in state.paperSummaries"
+            :key="s.paperId"
+            type="button"
+            class="paper-nav-item notranslate"
+            translate="no"
+            :class="{ active: state.filterPaperId === s.paperId }"
+            @click="selectPaperFilter(s.paperId)"
+          >
+            <span class="paper-nav-label">{{ s.paperTopic || '（未命名试卷）' }}</span>
+            <span class="paper-nav-id">#{{ s.paperId }}</span>
+            <span class="paper-nav-meta">{{ s.mistakeCount }} 条 · {{ formatShortTime(s.lastMistakeTime) }}</span>
+          </button>
+        </div>
+      </aside>
+
+      <div class="mistake-main">
     <section class="paper-card rise-in panel">
       <div class="head head-with-link">
         <div>
@@ -221,7 +302,7 @@ onMounted(async () => {
       <div class="toolbar">
         <el-select
           v-model="state.filterPaperId"
-          placeholder="按试卷筛选（可选）"
+          placeholder="快速筛选试卷（可选）"
           clearable
           filterable
           class="mistake-filter-select"
@@ -229,15 +310,15 @@ onMounted(async () => {
           @change="onFilterChange"
         >
           <el-option
-            v-for="p in state.paperOptions"
-            :key="p.id"
-            :label="`${p.topic || '试卷'}（#${p.id}）`"
-            :value="p.id"
+            v-for="p in state.paperSummaries"
+            :key="p.paperId"
+            :label="`${p.paperTopic || '试卷'}（#${p.paperId}）· ${p.mistakeCount}条`"
+            :value="p.paperId"
           />
         </el-select>
         <div class="toolbar-actions">
           <el-button
-            type="danger"
+            class="mistake-toolbar-btn mistake-toolbar-btn--delete"
             plain
             :disabled="!selectedRows.length || batchDeleting"
             :loading="batchDeleting"
@@ -245,11 +326,26 @@ onMounted(async () => {
           >
             批量删除
           </el-button>
-          <el-button type="primary" :loading="downloadLoading.pending" @click="downloadExport">导出 Markdown</el-button>
+          <el-button
+            class="mistake-toolbar-btn mistake-toolbar-btn--export-selected"
+            plain
+            :disabled="!selectedRows.length || batchExportLoading"
+            :loading="batchExportLoading"
+            @click="batchExportSelectedMd"
+          >
+            导出选中 Markdown
+          </el-button>
+          <el-button
+            class="mistake-toolbar-btn mistake-toolbar-btn--export-all"
+            :loading="downloadLoading.pending"
+            @click="downloadExport"
+          >
+            导出所有错题为Markdown文档
+          </el-button>
         </div>
       </div>
 
-      <p class="row-hint">勾选多行后可批量删除；点击表格行查看完整题目与选项；导出 Markdown 始终含完整题干与选择题选项。</p>
+      <p class="row-hint">勾选后可批量删除，或仅将勾选行导出为 Markdown；「导出所有错题为Markdown文档」会按当前试卷筛选从服务器导出**全部**错题（不限表格当前页）。</p>
 
       <div v-loading="state.loading" class="table-wrap">
         <el-empty v-if="!state.loading && !state.list.length" description="暂无错题" />
@@ -257,7 +353,6 @@ onMounted(async () => {
           v-else
           ref="tableRef"
           :data="state.list"
-          stripe
           class="mistake-table"
           row-class-name="mistake-row-clickable"
           @row-click="openMistakeDetail"
@@ -294,6 +389,8 @@ onMounted(async () => {
         <el-button :disabled="!state.hasMore || state.loading" @click="loadMistakes">加载更多</el-button>
       </div>
     </section>
+      </div>
+    </div>
 
     <el-dialog
       v-model="detailVisible"
@@ -346,6 +443,87 @@ onMounted(async () => {
 <style scoped lang="scss">
 .mistake-book {
   padding-bottom: 110px;
+}
+.mistake-layout {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  max-width: 1120px;
+  margin: 12px auto;
+  padding: 0 12px;
+}
+.mistake-main {
+  flex: 1;
+  min-width: 0;
+}
+.mistake-main .panel {
+  margin: 0;
+  max-width: none;
+}
+.paper-nav {
+  flex: 0 0 220px;
+  padding: 14px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  background: rgba(10, 12, 16, 0.72);
+  position: sticky;
+  top: 8px;
+  max-height: calc(100vh - 96px);
+  overflow: auto;
+}
+.paper-nav-title {
+  margin: 0 0 6px;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--text);
+}
+.paper-nav-desc {
+  margin: 0 0 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-dim);
+}
+.paper-nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.paper-nav-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  text-align: left;
+  padding: 10px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(10, 12, 16, 0.55);
+  color: rgba(239, 231, 214, 0.92);
+  cursor: pointer;
+  font: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+.paper-nav-item:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(25, 179, 165, 0.35);
+}
+.paper-nav-item.active {
+  border-color: rgba(25, 179, 165, 0.65);
+  background: rgba(25, 179, 165, 0.12);
+}
+.paper-nav-label {
+  font-weight: 600;
+  font-size: 13px;
+  line-height: 1.35;
+}
+.paper-nav-id {
+  font-size: 11px;
+  color: rgba(239, 231, 214, 0.55);
+}
+.paper-nav-meta {
+  font-size: 11px;
+  color: rgba(239, 231, 214, 0.62);
 }
 .mistake-book .panel {
   margin: 12px auto;
@@ -401,6 +579,59 @@ onMounted(async () => {
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;
+
+  :deep(.mistake-toolbar-btn) {
+    font-family: var(--font-ui);
+    font-size: 14px;
+    border-radius: var(--radius-sm);
+    letter-spacing: 0.04em;
+    transition:
+      background-color var(--motion-fast) var(--motion-ease),
+      border-color var(--motion-fast) var(--motion-ease),
+      color var(--motion-fast) var(--motion-ease),
+      box-shadow var(--motion-fast) var(--motion-ease);
+  }
+
+  :deep(.mistake-toolbar-btn--delete.el-button) {
+    --el-button-text-color: var(--text);
+    --el-button-bg-color: rgba(18, 12, 14, 0.55);
+    --el-button-border-color: rgba(240, 75, 58, 0.45);
+    --el-button-hover-text-color: var(--paper-2);
+    --el-button-hover-bg-color: rgba(240, 75, 58, 0.14);
+    --el-button-hover-border-color: rgba(240, 75, 58, 0.78);
+    --el-button-active-bg-color: rgba(240, 75, 58, 0.22);
+    --el-button-disabled-text-color: var(--text-faint);
+    --el-button-disabled-bg-color: rgba(10, 12, 16, 0.35);
+    --el-button-disabled-border-color: var(--line-3);
+  }
+
+  :deep(.mistake-toolbar-btn--export-selected.el-button) {
+    --el-button-text-color: var(--text);
+    --el-button-bg-color: rgba(10, 18, 18, 0.55);
+    --el-button-border-color: rgba(25, 179, 165, 0.42);
+    --el-button-hover-text-color: var(--paper);
+    --el-button-hover-bg-color: rgba(25, 179, 165, 0.12);
+    --el-button-hover-border-color: rgba(25, 179, 165, 0.82);
+    --el-button-active-bg-color: rgba(25, 179, 165, 0.2);
+    --el-button-disabled-text-color: var(--text-faint);
+    --el-button-disabled-bg-color: rgba(10, 12, 16, 0.35);
+    --el-button-disabled-border-color: var(--line-3);
+  }
+
+  :deep(.mistake-toolbar-btn--export-all.el-button) {
+    --el-button-text-color: var(--ink);
+    --el-button-bg-color: rgba(25, 179, 165, 0.82);
+    --el-button-border-color: rgba(25, 179, 165, 0.35);
+    --el-button-hover-text-color: var(--ink);
+    --el-button-hover-bg-color: rgba(25, 179, 165, 0.95);
+    --el-button-hover-border-color: rgba(239, 231, 214, 0.22);
+    --el-button-active-bg-color: rgba(25, 179, 165, 1);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+  }
+
+  :deep(.mistake-toolbar-btn--export-all.el-button:hover:not(.is-disabled)) {
+    box-shadow: 0 8px 22px rgba(25, 179, 165, 0.22), 0 6px 18px rgba(0, 0, 0, 0.32);
+  }
 }
 .mistake-filter-select {
   min-width: 220px;
@@ -481,19 +712,51 @@ onMounted(async () => {
   min-width: 1.5em;
 }
 
+/* 全表统一深色底 + 浅色字，无斑马纹 */
 .mistake-table {
   width: 100%;
-  --el-table-border-color: var(--line);
-  --el-table-bg-color: transparent;
-  --el-table-tr-bg-color: rgba(12, 14, 18, 0.35);
-  --el-table-header-bg-color: rgba(14, 16, 22, 0.88);
-  --el-table-row-hover-bg-color: rgba(239, 231, 214, 0.05);
-  --el-table-text-color: rgba(239, 231, 214, 0.88);
-  --el-table-header-text-color: rgba(239, 231, 214, 0.72);
+  --el-table-border-color: rgba(255, 255, 255, 0.08);
+  --el-table-bg-color: #0a0c0f;
+  --el-table-tr-bg-color: #0a0c0f;
+  --el-table-header-bg-color: #12151c;
+  --el-table-row-hover-bg-color: rgba(255, 255, 255, 0.07);
+  --el-table-text-color: rgba(255, 255, 255, 0.92);
+  --el-table-header-text-color: rgba(255, 255, 255, 0.78);
   border-radius: 10px;
   overflow: hidden;
+
+  :deep(.el-table__inner-wrapper::before) {
+    display: none;
+  }
+  :deep(th.el-table__cell) {
+    background-color: var(--el-table-header-bg-color) !important;
+    color: var(--el-table-header-text-color);
+    font-weight: 600;
+  }
+  :deep(td.el-table__cell) {
+    background-color: var(--el-table-tr-bg-color) !important;
+    color: var(--el-table-text-color);
+  }
+  :deep(.el-table__row:hover > td.el-table__cell) {
+    background-color: var(--el-table-row-hover-bg-color) !important;
+  }
+  :deep(.el-checkbox__inner) {
+    border-color: rgba(255, 255, 255, 0.35);
+  }
 }
 
+@media (max-width: 900px) {
+  .mistake-layout {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .paper-nav {
+    flex: none;
+    position: relative;
+    top: 0;
+    max-height: none;
+  }
+}
 @media (max-width: 640px) {
   .head-with-link {
     flex-direction: column;
@@ -519,8 +782,8 @@ onMounted(async () => {
 .mistake-row-clickable {
   cursor: pointer;
 }
-.mistake-row-clickable:hover > td {
-  background-color: rgba(239, 231, 214, 0.04) !important;
+.mistake-row-clickable:hover > td.el-table__cell {
+  background-color: rgba(255, 255, 255, 0.07) !important;
 }
 .mistake-detail-dialog .el-dialog__body {
   padding-top: 8px;

@@ -5,6 +5,11 @@ spring:
   application:
     name: blog-community-backend
 
+  # 控制台彩色日志（Windows / 部分终端若用 detect 可能无色，可改为 always）
+  output:
+    ansi:
+      enabled: always
+
   servlet:
     multipart:
       max-file-size: 20MB
@@ -12,7 +17,7 @@ spring:
 
   datasource:
     driver-class-name: com.mysql.cj.jdbc.Driver
-    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:blog_community}?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf-8
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DATABASE:blog_community}?useSSL=false&serverTimezone=Asia/Shanghai&characterEncoding=utf-8&allowPublicKeyRetrieval=true
     username: ${MYSQL_USERNAME:root}
     password: ${MYSQL_PASSWORD}
 
@@ -75,3 +80,5 @@ app:
       uri: ${MILVUS_URI:}
       collection-name: ${MILVUS_ASSISTANT_COLLECTION:assistant_rag_chunks}
       vector-dim: ${MILVUS_VECTOR_DIM:1024}
+      # Flush 限流：两次 flush 至少间隔该毫秒数（托管 Milvus 常见 0.1 QPS）
+      min-flush-interval-ms: ${MILVUS_MIN_FLUSH_INTERVAL_MS:12000}

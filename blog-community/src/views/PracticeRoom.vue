@@ -168,7 +168,7 @@ function findGradeDetailByQuestionNo(no) {
   return rows.find((r) => Number(r.questionIndex) === n) ?? null
 }
 
-/** 与后端 {@code PracticeGradingServiceImpl#extractChoiceLetter} 对齐 */
+/** 与后端 {@link com.blog.service.impl.practice.PracticeChoiceAnswer#extractLetter(String)} 对齐 */
 function extractChoiceLetterFromText(raw) {
   if (raw == null || raw === '') return ''
   const s = String(raw).trim().toUpperCase()

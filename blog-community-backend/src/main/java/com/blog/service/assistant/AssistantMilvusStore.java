@@ -52,6 +52,10 @@ public class AssistantMilvusStore {
     private final RagMilvusProperties milvusProperties;
 
     private final ReentrantLock initLock = new ReentrantLock();
+    /** 全 Bean 串行化 flush，并与上次成功 flush 保持最小间隔，避免触发 Milvus gRPC RateLimiter */
+    private final Object flushThrottleLock = new Object();
+    private volatile long lastSuccessfulFlushWallMs = 0L;
+
     @Getter
     private volatile MilvusServiceClient client;
     private volatile boolean collectionReady;
@@ -192,17 +196,93 @@ public class AssistantMilvusStore {
                 log.warn("[assistant/milvus] insert failed chunkId={}: {}", chunkId, ir.getMessage());
                 return;
             }
-            c.flush(FlushParam.newBuilder().addCollectionName(name).build());
         } catch (Exception ex) {
             log.warn("[assistant/milvus] upsertChunk chunkId={}: {}", chunkId, ex.getMessage());
         }
     }
 
-    public void deleteByDocument(long userId, long documentId) {
+    /** 批量入库后调用一次即可；勿在每条 insert 后 flush，否则极慢。 */
+    public void flushCollection() {
         if (!isEnabled()) {
             return;
         }
         try {
+            if (!collectionReady) {
+                return;
+            }
+            long t0 = System.nanoTime();
+            MilvusServiceClient c = getOrCreateClient();
+            String name = milvusProperties.getCollectionName();
+            throttledFlush(c, name);
+            log.info("[assistant/milvus] flushCollection 完成 name={} ms={}", name, (System.nanoTime() - t0) / 1_000_000L);
+        } catch (Exception ex) {
+            log.warn("[assistant/milvus] flushCollection: {}", ex.getMessage());
+        }
+    }
+
+    /**
+     * 在最小间隔后执行 flush；若仍返回限流类错误则按间隔退避重试，减少 gRPC RateLimiter 重试风暴。
+     */
+    private void throttledFlush(MilvusServiceClient c, String name) {
+        synchronized (flushThrottleLock) {
+            try {
+                long intervalMs = Math.max(2_000L, milvusProperties.getMinFlushIntervalMs());
+                long now = System.currentTimeMillis();
+                if (lastSuccessfulFlushWallMs > 0L) {
+                    long since = now - lastSuccessfulFlushWallMs;
+                    if (since < intervalMs) {
+                        long waitMs = intervalMs - since;
+                        log.info("[assistant/milvus] flush 节流：距上次成功 {} ms < 间隔 {} ms，主动等待 {} ms",
+                                since, intervalMs, waitMs);
+                        Thread.sleep(waitMs);
+                    }
+                }
+                int maxAttempts = 3;
+                for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+                    long callStart = System.nanoTime();
+                    R<?> fr = c.flush(FlushParam.newBuilder().addCollectionName(name).build());
+                    long callMs = (System.nanoTime() - callStart) / 1_000_000L;
+                    if (fr.getStatus() == R.Status.Success.getCode()) {
+                        lastSuccessfulFlushWallMs = System.currentTimeMillis();
+                        log.info("[assistant/milvus] flush 成功 collection={} attempt={} rpcMs={}", name, attempt, callMs);
+                        return;
+                    }
+                    String msg = fr.getMessage() == null ? "" : fr.getMessage();
+                    boolean rateLimited = isFlushRateLimited(fr.getStatus(), msg);
+                    log.warn("[assistant/milvus] flush 未成功 attempt={}/{} status={} rpcMs={} msg={}",
+                            attempt, maxAttempts, fr.getStatus(), callMs, StrUtil.sub(msg, 0, 240));
+                    if (!rateLimited || attempt == maxAttempts) {
+                        return;
+                    }
+                    log.info("[assistant/milvus] flush 疑似限流，退避等待 {} ms 后重试", intervalMs);
+                    Thread.sleep(intervalMs);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                log.warn("[assistant/milvus] flush 节流等待被中断");
+            }
+        }
+    }
+
+    private static boolean isFlushRateLimited(int statusCode, String message) {
+        if (message == null) {
+            message = "";
+        }
+        String m = message.toLowerCase();
+        if (m.contains("ratelimiter") || m.contains("rate limit") || m.contains("rate limit exceeded")) {
+            return true;
+        }
+        // 常见 gRPC RESOURCE_EXHAUSTED / 部分网关返回 8
+        return statusCode == 8;
+    }
+
+    public void deleteByDocument(long userId, long documentId) {
+        if (!isEnabled()) {
+            log.debug("[assistant/milvus] deleteByDocument 跳过（Milvus 未启用）doc={}", documentId);
+            return;
+        }
+        try {
+            log.info("[assistant/milvus] deleteByDocument 开始 userId={} documentId={}", userId, documentId);
             if (!collectionReady) {
                 ensureCollection();
             }
@@ -220,7 +300,8 @@ public class AssistantMilvusStore {
             if (dr.getStatus() != R.Status.Success.getCode()) {
                 log.warn("[assistant/milvus] delete failed doc={}: {}", documentId, dr.getMessage());
             } else {
-                c.flush(FlushParam.newBuilder().addCollectionName(name).build());
+                throttledFlush(c, name);
+                log.info("[assistant/milvus] deleteByDocument 完成并已 flush documentId={}", documentId);
             }
         } catch (Exception ex) {
             log.warn("[assistant/milvus] deleteByDocument doc={}: {}", documentId, ex.getMessage());
