@@ -20,11 +20,14 @@ import com.blog.entity.practice.PracticeGradeRecord;
 import com.blog.entity.practice.PracticePaper;
 import com.blog.mapper.practice.PracticeGradeRecordMapper;
 import com.blog.mapper.practice.PracticePaperMapper;
+import com.blog.mq.MqMessageSender;
+import com.blog.mq.dto.ExamGenerateMessage;
 import com.blog.service.FileService;
 import com.blog.service.PracticeService;
 import com.blog.service.impl.practice.PracticeChoiceAnswer;
 import com.blog.service.impl.practice.PracticePaperRenderer;
 import com.blog.service.impl.practice.agents.PracticePaperAgentOrchestrator;
+import com.blog.websocket.PracticePaperWebSocketNotifier;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -49,19 +52,25 @@ public class PracticeServiceImpl implements PracticeService {
     private final PracticePaperRenderer paperRenderer;
     private final FileService fileService;
     private final PracticePaperAgentOrchestrator paperAgentOrchestrator;
+    private final MqMessageSender mqMessageSender;
+    private final PracticePaperWebSocketNotifier webSocketNotifier;
 
     public PracticeServiceImpl(
             PracticePaperMapper practicePaperMapper,
             PracticeGradeRecordMapper practiceGradeRecordMapper,
             PracticePaperRenderer paperRenderer,
             FileService fileService,
-            PracticePaperAgentOrchestrator paperAgentOrchestrator
+            PracticePaperAgentOrchestrator paperAgentOrchestrator,
+            MqMessageSender mqMessageSender,
+            PracticePaperWebSocketNotifier webSocketNotifier
     ) {
         this.practicePaperMapper = practicePaperMapper;
         this.practiceGradeRecordMapper = practiceGradeRecordMapper;
         this.paperRenderer = paperRenderer;
         this.fileService = fileService;
         this.paperAgentOrchestrator = paperAgentOrchestrator;
+        this.mqMessageSender = mqMessageSender;
+        this.webSocketNotifier = webSocketNotifier;
     }
 
     @Override
@@ -97,9 +106,53 @@ public class PracticeServiceImpl implements PracticeService {
         paper.setUpdateTime(LocalDateTime.now());
         practicePaperMapper.insert(paper);
 
+        String typeCountsJson = null;
+        if (dto.getTypeCounts() != null && !dto.getTypeCounts().isEmpty()) {
+            typeCountsJson = JSONUtil.toJsonStr(dto.getTypeCounts());
+        }
+        mqMessageSender.sendExamGenerate(new ExamGenerateMessage(paper.getId(), uid, typeCountsJson));
+
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("paperId", paper.getId());
+        data.put("status", PracticeConstants.PAPER_STATUS_QUEUED);
+        data.put("includeAnswers", includeAnswers);
+        data.put("message", PracticeConstants.PAPER_QUEUE_MESSAGE);
+        return Result.ok(data);
+    }
+
+    @Override
+    public boolean processPaperGeneration(ExamGenerateMessage message) {
+        Long paperId = message.getPaperId();
+        PracticePaper paper = practicePaperMapper.selectById(paperId);
+        if (paper == null) {
+            log.warn("AI 出卷跳过：试卷不存在, paperId={}", paperId);
+            return false;
+        }
+        if (!PracticeConstants.PAPER_STATUS_GENERATING.equals(paper.getStatus())) {
+            log.info("AI 出卷跳过（队列积压或重复消息，库中已非 generating）, paperId={}, status={}",
+                    paperId, paper.getStatus());
+            return false;
+        }
+        Long uid = paper.getUserId();
+        boolean includeAnswers = Boolean.TRUE.equals(paper.getIncludeAnswers());
+        List<String> selectedTypes = parseTypeList(paper.getQuestionTypes());
+        int questionCount = paper.getQuestionCount() == null ? 10 : paper.getQuestionCount();
+        String topic = StrUtil.blankToDefault(paper.getTopic(), "");
+        String difficulty = normalizeDifficulty(paper.getDifficulty());
+
+        Map<String, Integer> typeTargets;
         try {
-            List<PracticeQuestionVO> questions =
-                    generateAndValidateQuestions(topic, difficulty, questionCount, selectedTypes, includeAnswers, typeTargets);
+            typeTargets = resolveTypeTargetsFromJson(message.getTypeCountsJson(), selectedTypes, questionCount);
+        } catch (IllegalArgumentException ex) {
+            markPaperFailed(paper, ex.getMessage());
+            webSocketNotifier.notifyPaperReady(uid, paperId, PracticeConstants.PAPER_STATUS_FAILED,
+                    includeAnswers, ex.getMessage());
+            return true;
+        }
+
+        try {
+            List<PracticeQuestionVO> questions = generateAndValidateQuestions(
+                    topic, difficulty, questionCount, selectedTypes, includeAnswers, typeTargets);
             byte[] md = paperRenderer.renderMarkdown(topic, difficulty, questions, includeAnswers);
             String fileName = "practice-paper-" + paper.getId() + ".md";
             Long fileId = fileService.uploadBytes(md, fileName, "text/markdown", uid, "practice-paper").getId();
@@ -111,21 +164,36 @@ public class PracticeServiceImpl implements PracticeService {
             paper.setUpdateTime(LocalDateTime.now());
             practicePaperMapper.updateById(paper);
 
-            Map<String, Object> data = new LinkedHashMap<>();
-            data.put("paperId", paper.getId());
-            data.put("fileId", fileId);
-            data.put("status", paper.getStatus());
-            data.put("includeAnswers", includeAnswers);
-            data.put("questions", questions);
-            return Result.ok(data);
+            log.info("AI 出卷完成, paperId={}, userId={}", paperId, uid);
+            webSocketNotifier.notifyPaperReady(uid, paperId, PracticeConstants.PAPER_WS_STATUS_COMPLETED,
+                    includeAnswers, null);
         } catch (Exception e) {
-            log.warn("generate practice paper failed, paperId={}, reason={}", paper.getId(), e.getMessage());
-            paper.setStatus(PracticeConstants.PAPER_STATUS_FAILED);
-            paper.setErrorMessage(StrUtil.sub(StrUtil.blankToDefault(e.getMessage(), "出题失败"), 0, 500));
-            paper.setUpdateTime(LocalDateTime.now());
-            practicePaperMapper.updateById(paper);
-            return Result.error(500, "出题失败，请重试");
+            log.warn("AI 出卷失败, paperId={}, reason={}", paperId, e.getMessage());
+            markPaperFailed(paper, StrUtil.blankToDefault(e.getMessage(), "出题失败"));
+            webSocketNotifier.notifyPaperReady(uid, paperId, PracticeConstants.PAPER_STATUS_FAILED,
+                    includeAnswers, paper.getErrorMessage());
         }
+        return true;
+    }
+
+    private void markPaperFailed(PracticePaper paper, String message) {
+        paper.setStatus(PracticeConstants.PAPER_STATUS_FAILED);
+        paper.setErrorMessage(StrUtil.sub(StrUtil.blankToDefault(message, "出题失败"), 0, 500));
+        paper.setUpdateTime(LocalDateTime.now());
+        practicePaperMapper.updateById(paper);
+    }
+
+    private Map<String, Integer> resolveTypeTargetsFromJson(
+            String typeCountsJson, List<String> selectedTypes, int questionCount) {
+        if (selectedTypes.size() <= 1 || StrUtil.isBlank(typeCountsJson)) {
+            return buildTypeTargets(selectedTypes, questionCount);
+        }
+        Map<String, Integer> input = new LinkedHashMap<>();
+        JSONObject obj = JSONUtil.parseObj(typeCountsJson);
+        for (String key : obj.keySet()) {
+            input.put(key, obj.getInt(key));
+        }
+        return resolveTypeTargets(selectedTypes, questionCount, input);
     }
 
     @Override

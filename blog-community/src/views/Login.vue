@@ -5,12 +5,13 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 
 import api from '@/api'
 import { useUserStore } from '@/stores/user'
+import { confirmSmsCodeDisclaimer } from '@/utils/smsCodeDisclaimer'
 
 /**
  * 登录页（独立页面，不嵌套底部导航）
  * 表单：手机号（11位）、验证码/密码 双模式
  * 获取验证码：倒计时 60 秒，调用 /api/user/code
- * 登录：调用 /api/user/login，成功后跳转 redirect 或首页
+ * 登录：调用 /api/user/login，成功后跳转 redirect 或文章首页 /feed
  */
 
 const route = useRoute()
@@ -103,6 +104,7 @@ async function getCode() {
     ElMessage.error('请输入正确的中国大陆手机号')
     return
   }
+  if (!(await confirmSmsCodeDisclaimer())) return
   loadingCode.value = true
   try {
     const { data } = await api.post('/user/code', { phone: form.phone })
@@ -157,7 +159,7 @@ async function login() {
     if (goChangePasswordNow) {
       router.replace({ path: '/profile', query: { openChangePassword: '1' } })
     } else {
-      const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
+      const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/feed'
       router.replace(redirect)
     }
   } catch (e) {
@@ -179,6 +181,7 @@ async function getForgotCode() {
     ElMessage.error('请输入正确的中国大陆手机号')
     return
   }
+  if (!(await confirmSmsCodeDisclaimer())) return
   forgotLoading.value = true
   try {
     const { data } = await api.post('/user/code', { phone: forgotForm.phone })
@@ -415,78 +418,5 @@ async function resetPassword() {
   text-align: center;
   color: rgba(239, 231, 214, 0.62);
   font-size: 12px;
-}
-</style>
-
-<style lang="scss">
-/* ElMessageBox 挂在 body 上，不用 scoped */
-.el-overlay.is-message-box {
-  background-color: rgba(8, 10, 14, 0.72);
-}
-
-.darkroom-msgbox.el-message-box {
-  --el-messagebox-width: min(92vw, 440px);
-  background: linear-gradient(180deg, rgba(18, 20, 28, 0.98), rgba(12, 13, 16, 0.96)) !important;
-  border: 1px solid rgba(239, 231, 214, 0.16) !important;
-  border-radius: var(--radius-xl, 22px) !important;
-  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.75) !important;
-  backdrop-filter: blur(10px);
-}
-
-.darkroom-msgbox .el-message-box__header {
-  padding-bottom: 6px;
-}
-
-.darkroom-msgbox .el-message-box__title {
-  color: rgba(242, 196, 109, 0.95) !important;
-  font-family: var(--font-title, 'ZCOOL XiaoWei', serif);
-  font-weight: 400;
-  letter-spacing: 0.6px;
-}
-
-.darkroom-msgbox .el-message-box__content {
-  padding-top: 4px;
-}
-
-.darkroom-msgbox .el-message-box__message {
-  color: rgba(239, 231, 214, 0.84) !important;
-  font-family: var(--font-body, 'LXGW WenKai', serif);
-  font-size: 14px;
-  line-height: 1.65;
-}
-
-.darkroom-msgbox .darkroom-msgbox-body p {
-  margin: 0;
-}
-
-.darkroom-msgbox .darkroom-msgbox-em {
-  color: rgba(240, 75, 58, 0.98) !important;
-  font-weight: 600;
-}
-
-.darkroom-msgbox .darkroom-msgbox-code {
-  color: rgba(240, 75, 58, 1) !important;
-  font-weight: 700;
-  font-family: var(--font-mono, 'Victor Mono', ui-monospace, monospace);
-  letter-spacing: 0.08em;
-  font-size: 1.05em;
-}
-
-.darkroom-msgbox .el-message-box__btns {
-  padding-top: 14px;
-}
-
-.darkroom-msgbox .el-button--primary {
-  background: linear-gradient(180deg, rgba(25, 179, 165, 0.32), rgba(25, 179, 165, 0.12)) !important;
-  border-color: rgba(25, 179, 165, 0.5) !important;
-  color: rgba(239, 231, 214, 0.94) !important;
-  font-family: var(--font-ui, 'ZCOOL QingKe HuangYou', cursive);
-  letter-spacing: 0.85px;
-}
-
-.darkroom-msgbox .el-button--primary:hover {
-  background: linear-gradient(180deg, rgba(25, 179, 165, 0.42), rgba(25, 179, 165, 0.18)) !important;
-  border-color: rgba(25, 179, 165, 0.65) !important;
-  color: rgba(252, 250, 242, 0.98) !important;
 }
 </style>

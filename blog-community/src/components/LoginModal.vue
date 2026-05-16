@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 
 import api from '@/api'
 import { useUserStore } from '@/stores/user'
+import { confirmSmsCodeDisclaimer } from '@/utils/smsCodeDisclaimer'
 
 /**
  * 登录弹窗
@@ -97,6 +98,7 @@ async function getCode() {
     ElMessage.error('请输入正确的中国大陆手机号')
     return
   }
+  if (!(await confirmSmsCodeDisclaimer())) return
   loadingCode.value = true
   try {
     const { data } = await api.post('/user/code', { phone: form.phone })
@@ -160,6 +162,7 @@ async function getForgotCode() {
     ElMessage.error('请输入正确的中国大陆手机号')
     return
   }
+  if (!(await confirmSmsCodeDisclaimer())) return
   forgotLoading.value = true
   try {
     const { data } = await api.post('/user/code', { phone: forgotForm.phone })

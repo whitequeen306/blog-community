@@ -5,12 +5,15 @@ import { ElMessage } from 'element-plus'
 
 import api, { shouldSilenceError } from '@/api'
 import MarkdownEditor from '@/components/MarkdownEditor.vue'
+import { uploadFileToServer } from '@/utils/fileUpload'
 
 /**
  * 发布页（需登录）
- * 表单：标题、分类、封面 URL、Markdown 编辑器（实时预览）
+ * 表单：标题、分类、封面上传（MinIO）、Markdown 编辑器（实时预览）
  * 发布：/api/article/publish，成功后跳转首页
  */
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 const router = useRouter()
 const route = useRoute()
@@ -19,6 +22,7 @@ const categories = ref([])
 const loadingCats = ref(false)
 const submitting = ref(false)
 const loadingDraft = ref(false)
+const coverUploading = ref(false)
 
 const form = reactive({
   title: '',
@@ -38,6 +42,31 @@ const editingId = computed(() => {
 })
 
 const isEditing = computed(() => !!editingId.value)
+
+function beforeImageUpload(raw) {
+  const okType = /^image\//.test(raw?.type || '') || /\.(jpe?g|png|webp|gif)$/i.test(raw?.name || '')
+  if (!okType) {
+    ElMessage.warning('请上传图片文件')
+    return false
+  }
+  if (raw.size > MAX_IMAGE_BYTES) {
+    ElMessage.warning('图片不能超过 10MB')
+    return false
+  }
+  return true
+}
+
+async function handleCoverUpload({ file }) {
+  coverUploading.value = true
+  try {
+    form.coverUrl = await uploadFileToServer(file, 'article-cover')
+    ElMessage.success('封面上传成功')
+  } catch (e) {
+    if (!shouldSilenceError(e)) ElMessage.error(e?.message || '上传失败')
+  } finally {
+    coverUploading.value = false
+  }
+}
 
 async function loadCategories() {
   loadingCats.value = true
@@ -83,7 +112,7 @@ async function submit() {
     if (isEditing.value) {
       router.replace(`/article/${editingId.value}`)
     } else {
-      router.replace('/')
+      router.replace('/feed')
     }
   } catch (e) {
     if (shouldSilenceError(e)) return
@@ -151,8 +180,24 @@ onMounted(async () => {
               <el-option v-for="c in categories" :key="c.id" :label="c.name" :value="c.id" />
             </el-select>
           </el-form-item>
-          <el-form-item label="封面图 URL" class="grow">
-            <el-input v-model="form.coverUrl" placeholder="https://..." />
+          <el-form-item label="封面" class="grow cover-field">
+            <div class="cover-upload">
+              <div v-if="form.coverUrl" class="cover-preview">
+                <img :src="form.coverUrl" alt="封面预览" />
+                <el-button text type="danger" size="small" @click="form.coverUrl = ''">移除</el-button>
+              </div>
+              <div class="cover-actions">
+                <el-upload
+                  :show-file-list="false"
+                  accept="image/jpeg,image/png,image/webp,image/gif"
+                  :before-upload="beforeImageUpload"
+                  :http-request="handleCoverUpload"
+                >
+                  <el-button :loading="coverUploading">上传封面</el-button>
+                </el-upload>
+                <span class="hint">保存到 MinIO；JPG/PNG/WebP/GIF，最大 10MB</span>
+              </div>
+            </div>
           </el-form-item>
         </div>
 
@@ -255,6 +300,37 @@ onMounted(async () => {
 .hint {
   color: rgba(239, 231, 214, 0.6);
   font-size: 12px;
+}
+
+.cover-upload {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cover-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+
+  img {
+    max-width: min(100%, 220px);
+    max-height: 120px;
+    border-radius: 8px;
+    border: 1px solid var(--line);
+    object-fit: cover;
+  }
+}
+
+.cover-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+
+  .hint {
+    flex: 1 1 160px;
+  }
 }
 
 @media (max-width: 860px) {

@@ -41,7 +41,7 @@ api.interceptors.response.use(
       const user = useUserStore()
       user.logout()
       const to = router.currentRoute.value
-      const redirect = to?.fullPath && to.fullPath !== '/login' ? to.fullPath : '/'
+      const redirect = to?.fullPath && to.fullPath !== '/login' ? to.fullPath : '/feed'
       if (router.currentRoute.value.path !== '/login') {
         router.replace({ path: '/login', query: { redirect } })
       }

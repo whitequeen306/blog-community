@@ -10,6 +10,13 @@ public final class PracticeConstants {
     public static final String PAPER_STATUS_SUCCESS = "success";
     public static final String PAPER_STATUS_FAILED = "failed";
 
+    /** 提交出卷接口即时响应状态（非库表状态） */
+    public static final String PAPER_STATUS_QUEUED = "queued";
+    /** WebSocket 推送：试卷生成完成 */
+    public static final String PAPER_WS_STATUS_COMPLETED = "completed";
+
+    public static final String PAPER_QUEUE_MESSAGE = "试卷已进入生成队列，预计3-5分钟完成";
+
     public static final String DIFFICULTY_EASY = "easy";
     public static final String DIFFICULTY_MEDIUM = "medium";
     public static final String DIFFICULTY_HARD = "hard";

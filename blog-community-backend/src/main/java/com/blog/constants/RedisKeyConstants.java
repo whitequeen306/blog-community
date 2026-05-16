@@ -17,7 +17,6 @@ public class RedisKeyConstants {
     public static final String SECKILL_STOCK = "seckill:stock:"; // voucherId
     public static final String SECKILL_BEGIN = "seckill:begin:"; // voucherId -> millis
     public static final String SECKILL_END = "seckill:end:"; // voucherId -> millis
-    public static final String STREAM_SECKILL_ORDERS = "stream:seckill:orders";
 
     // User module cache keys
     public static final String CACHE_USER_INFO = "cache:user:info:";           // userId -> UserVO

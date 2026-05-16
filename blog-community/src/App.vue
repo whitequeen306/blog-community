@@ -1,11 +1,31 @@
 <script setup>
-import { computed } from 'vue'
+import { computed, nextTick, onMounted, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import BottomNav from '@/components/BottomNav.vue'
+import { useUserStore } from '@/stores/user'
+import { showSiteFeedbackDisclaimerIfNeeded } from '@/utils/siteFeedbackDisclaimer'
 
 const route = useRoute()
-const showBottomNav = computed(() => route.path !== '/login')
+const user = useUserStore()
+const showBottomNav = computed(() => route.path !== '/login' && route.path !== '/')
+
+function scheduleSiteFeedbackDisclaimer() {
+  nextTick(() => {
+    showSiteFeedbackDisclaimerIfNeeded()
+  })
+}
+
+onMounted(() => {
+  if (user.isLogin) scheduleSiteFeedbackDisclaimer()
+})
+
+watch(
+  () => user.isLogin,
+  (loggedIn, wasLoggedIn) => {
+    if (loggedIn && !wasLoggedIn) scheduleSiteFeedbackDisclaimer()
+  },
+)
 </script>
 
 <template>
@@ -21,28 +41,39 @@ const showBottomNav = computed(() => route.path !== '/login')
 .app-shell {
   min-height: 100svh;
   position: relative;
+  isolation: isolate;
+}
+
+.app-shell::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(ellipse 70% 45% at 50% 0%, rgba(25, 179, 165, 0.06), transparent 55%);
+  opacity: 0.9;
 }
 
 .shell-glow {
   position: fixed;
   pointer-events: none;
   z-index: 0;
-  width: 320px;
-  height: 320px;
+  width: min(420px, 55vw);
+  height: min(420px, 55vw);
   border-radius: 50%;
-  filter: blur(40px);
-  opacity: 0.22;
+  filter: blur(56px);
+  opacity: 0.26;
 }
 
 .shell-glow.left {
-  left: -120px;
-  top: 90px;
-  background: rgba(25, 179, 165, 0.4);
+  left: -140px;
+  top: 72px;
+  background: rgba(25, 179, 165, 0.42);
 }
 
 .shell-glow.right {
-  right: -120px;
-  top: 160px;
-  background: rgba(240, 75, 58, 0.32);
+  right: -140px;
+  top: 140px;
+  background: rgba(240, 75, 58, 0.34);
 }
 </style>

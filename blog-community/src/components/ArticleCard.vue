@@ -92,22 +92,21 @@ function openAuthor(e) {
 .card {
   cursor: pointer;
   transform: translateZ(0);
-  transition: transform var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease),
-    background var(--motion-fast) var(--motion-ease), box-shadow var(--motion-fast) var(--motion-ease);
+  transition: transform var(--motion-mid) var(--motion-ease), border-color var(--motion-mid) var(--motion-ease),
+    box-shadow var(--motion-mid) var(--motion-ease);
 
   &:hover {
-    transform: translateY(-4px);
-    border-color: rgba(25, 179, 165, 0.34);
-    background: linear-gradient(180deg, rgba(16, 18, 25, 0.96), rgba(16, 18, 25, 0.76));
-    box-shadow: var(--shadow-elevated);
+    transform: translateY(-5px);
+    border-color: rgba(25, 179, 165, 0.38);
+    box-shadow: var(--shadow-elevated), 0 0 48px rgba(25, 179, 165, 0.14), 0 0 0 1px rgba(239, 231, 214, 0.07) inset;
   }
 }
 
 .cover {
   position: relative;
-  height: 160px;
-  background: rgba(0, 0, 0, 0.18);
-  border-bottom: 1px solid rgba(239, 231, 214, 0.12);
+  height: 168px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.28));
+  border-bottom: 1px solid rgba(239, 231, 214, 0.14);
   overflow: hidden;
 
   .img {
@@ -191,16 +190,18 @@ function openAuthor(e) {
 }
 
 .body {
-  padding: 14px 14px 16px;
+  padding: 16px 16px 18px;
 }
 
 .title {
   font-family: var(--font-title);
   font-weight: 400;
-  letter-spacing: 0.6px;
-  margin: 0 0 8px;
-  font-size: 19px;
-  line-height: 1.28;
+  letter-spacing: 0.08em;
+  margin: 0 0 10px;
+  font-size: clamp(18px, 2.4vw, 21px);
+  line-height: 1.3;
+  color: rgba(252, 248, 238, 0.96);
+  text-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
 }
 
 .intro {
@@ -263,9 +264,11 @@ function openAuthor(e) {
     gap: 4px;
     font-family: var(--font-ui);
     letter-spacing: 0.4px;
-    padding: 2px 6px;
+    padding: 3px 8px;
     border-radius: var(--radius-pill);
-    background: rgba(239, 231, 214, 0.05);
+    background: rgba(239, 231, 214, 0.06);
+    border: 1px solid rgba(239, 231, 214, 0.08);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
   }
 
   :deep(.el-icon) {
@@ -276,7 +279,7 @@ function openAuthor(e) {
 
 @media (max-width: 520px) {
   .cover {
-    height: 148px;
+    height: 156px;
   }
 }
 </style>

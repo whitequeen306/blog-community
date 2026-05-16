@@ -6,6 +6,9 @@ import { ElMessage } from 'element-plus'
 import api, { shouldSilenceError } from '@/api'
 import { useUserStore } from '@/stores/user'
 import ArticleCard from '@/components/ArticleCard.vue'
+import { uploadFileToServer } from '@/utils/fileUpload'
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024
 
 /**
  * 个人页（需登录）
@@ -23,6 +26,7 @@ const avatarOk = ref(true)
 
 const editVisible = ref(false)
 const editSaving = ref(false)
+const avatarUploading = ref(false)
 const editForm = reactive({
   nickname: '',
   avatar: '',
@@ -200,6 +204,31 @@ function openUserProfile(uid) {
   if (!uid) return
   relationVisible.value = false
   router.push(`/user/${uid}`)
+}
+
+function beforeAvatarImageUpload(raw) {
+  const okType = /^image\//.test(raw?.type || '') || /\.(jpe?g|png|webp|gif)$/i.test(raw?.name || '')
+  if (!okType) {
+    ElMessage.warning('请上传图片文件')
+    return false
+  }
+  if (raw.size > MAX_IMAGE_BYTES) {
+    ElMessage.warning('图片不能超过 10MB')
+    return false
+  }
+  return true
+}
+
+async function handleAvatarUpload({ file }) {
+  avatarUploading.value = true
+  try {
+    editForm.avatar = await uploadFileToServer(file, 'user-avatar')
+    ElMessage.success('头像已上传')
+  } catch (e) {
+    if (!shouldSilenceError(e)) ElMessage.error(e?.message || '上传失败')
+  } finally {
+    avatarUploading.value = false
+  }
 }
 
 function openEditProfile() {
@@ -410,15 +439,26 @@ onMounted(async () => {
         <el-form-item label="昵称（最多 20 字）">
           <el-input v-model="editForm.nickname" maxlength="20" show-word-limit placeholder="显示名称" />
         </el-form-item>
-        <el-form-item label="头像链接（最多 300 字）">
-          <el-input
-            v-model="editForm.avatar"
-            type="textarea"
-            :rows="2"
-            maxlength="300"
-            show-word-limit
-            placeholder="图片 URL"
-          />
+        <el-form-item label="头像">
+          <div class="avatar-edit-row">
+            <div v-if="editForm.avatar" class="avatar-edit-preview">
+              <img :src="editForm.avatar" alt="头像预览" />
+            </div>
+            <div class="avatar-edit-actions">
+              <el-upload
+                :show-file-list="false"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                :before-upload="beforeAvatarImageUpload"
+                :http-request="handleAvatarUpload"
+              >
+                <el-button :loading="avatarUploading">上传头像</el-button>
+              </el-upload>
+              <el-button v-if="editForm.avatar" text type="danger" size="small" @click="editForm.avatar = ''">
+                移除
+              </el-button>
+            </div>
+            <div class="avatar-edit-hint">保存到 MinIO；JPG/PNG/WebP/GIF，最大 10MB</div>
+          </div>
         </el-form-item>
         <el-form-item label="简介（最多 80 字）">
           <el-input v-model="editForm.intro" type="textarea" :rows="3" maxlength="80" show-word-limit placeholder="一句话介绍自己" />
@@ -946,6 +986,33 @@ onMounted(async () => {
   color: rgba(239, 231, 214, 0.6);
   font-family: var(--font-ui);
   letter-spacing: 0.8px;
+}
+
+.avatar-edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.avatar-edit-preview img {
+  width: 72px;
+  height: 72px;
+  border-radius: 16px;
+  object-fit: cover;
+  border: 1px solid var(--line);
+}
+
+.avatar-edit-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.avatar-edit-hint {
+  font-size: 12px;
+  color: rgba(239, 231, 214, 0.58);
+  line-height: 1.45;
 }
 
 @media (max-width: 520px) {

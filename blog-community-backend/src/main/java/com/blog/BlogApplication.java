@@ -8,6 +8,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 @MapperScan("com.blog.mapper")
 public class BlogApplication {
     /**
+     * 
      * 应用启动入口。
      */
     public static void main(String[] args) {

@@ -1,8 +1,9 @@
 <script setup>
-import { computed, onMounted, onUnmounted, reactive, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import api, { shouldSilenceError } from '@/api'
+import { connectPracticePaperWs, disconnectPracticePaperWs } from '@/utils/practicePaperWs'
 
 const TYPE_ORDER = ['choice', 'scenario', 'short']
 
@@ -27,10 +28,18 @@ const options = {
   ],
 }
 
+/** 已提交、后台 MQ 出卷中的 paperId */
+const pendingPaperIds = ref(new Set())
+
+/** 各页签列表缓存，切换时先展示缓存再静默刷新，避免清空列表导致频闪 */
+const paperCache = {
+  exam: null,
+  study: null,
+}
+
 const state = reactive({
+  /** 仅 HTTP 提交瞬间 */
   generating: false,
-  /** 生成中示意进度 0～100（与后端实际阶段无关），成功后会短暂停在 100% */
-  generateProgressPercent: 0,
   loading: false,
   page: 1,
   size: 10,
@@ -48,13 +57,48 @@ const state = reactive({
 const userAnswers = reactive({})
 const gradeBlock = reactive({ loading: false, result: null, gradedThisPreview: false })
 
+function savePaperCache(tab) {
+  paperCache[tab] = {
+    list: [...state.list],
+    total: state.total,
+    page: state.page,
+    hasMore: state.hasMore,
+  }
+}
+
+function restorePaperCache(tab) {
+  const c = paperCache[tab]
+  if (!c) {
+    state.list = []
+    state.total = 0
+    state.page = 1
+    state.hasMore = false
+    return false
+  }
+  state.list = c.list
+  state.total = c.total
+  state.page = c.page
+  state.hasMore = c.hasMore
+  return true
+}
+
+function invalidatePaperCache(tab) {
+  if (tab) {
+    paperCache[tab] = null
+  } else {
+    paperCache.exam = null
+    paperCache.study = null
+  }
+}
+
 watch(
   () => state.paperListTab,
-  async (_, prev) => {
+  async (tab, prev) => {
     if (prev === undefined) return
+    savePaperCache(prev)
+    const hadCache = restorePaperCache(tab)
     state.page = 1
-    state.list = []
-    await loadPapers({ reset: true })
+    await loadPapers({ reset: true, silent: hadCache })
   },
 )
 
@@ -69,32 +113,33 @@ const dialogPreviewTitle = computed(() => {
 /** 已判卷（仅题目卷）：禁止改作答 */
 const previewReadOnly = computed(() => gradeBlock.gradedThisPreview)
 
-let generateProgressIntervalId = null
-
-function bumpGenerateProgress() {
-  generateProgressIntervalId = setInterval(() => {
-    const p = state.generateProgressPercent
-    if (p >= 92) return
-    const room = 92 - p
-    const step = Math.max(1, Math.min(room, room * (0.05 + Math.random() * 0.06)))
-    state.generateProgressPercent = Math.min(92, Math.round((p + step) * 10) / 10)
-  }, 400)
-}
-
-function stopGenerateProgressTick() {
-  if (generateProgressIntervalId !== null) {
-    clearInterval(generateProgressIntervalId)
-    generateProgressIntervalId = null
-  }
-}
-
-onUnmounted(() => {
-  stopGenerateProgressTick()
-})
-
 const typeCountSum = computed(() =>
   form.questionTypes.reduce((s, t) => s + (Number(form.typeCounts[t]) || 0), 0),
 )
+
+const hasPendingGeneration = computed(() => pendingPaperIds.value.size > 0)
+
+function syncPendingSet() {
+  pendingPaperIds.value = new Set(pendingPaperIds.value)
+}
+
+function onExamPaperWs(payload) {
+  if (payload?.type !== 'exam_paper_ready' || payload.paperId == null) return
+  pendingPaperIds.value.delete(Number(payload.paperId))
+  syncPendingSet()
+  const tab = payload.includeAnswers ? 'study' : 'exam'
+  invalidatePaperCache(tab)
+  if (state.paperListTab !== tab) {
+    state.paperListTab = tab
+  } else {
+    loadPapers({ reset: true })
+  }
+  if (payload.status === 'completed') {
+    ElMessage.success('试卷已生成，请查看。')
+  } else if (payload.status === 'failed') {
+    ElMessage.error(payload.errorMessage || '出题失败')
+  }
+}
 
 function evenSplitTypeCounts() {
   const types = form.questionTypes
@@ -256,9 +301,9 @@ function extractApiErrorMessage(e, fallback) {
   return e?.message || fallback
 }
 
-async function loadPapers({ reset = false } = {}) {
+async function loadPapers({ reset = false, silent = false } = {}) {
   if (state.loading) return
-  state.loading = true
+  if (!silent || !state.list.length) state.loading = true
   try {
     const page = reset ? 1 : state.page
     const includeAnswers = state.paperListTab === 'study'
@@ -272,6 +317,7 @@ async function loadPapers({ reset = false } = {}) {
     state.total = Number(payload.total || 0)
     state.page = Number(payload.page || page) + 1
     state.hasMore = !!payload.hasMore
+    savePaperCache(state.paperListTab)
   } catch (e) {
     if (shouldSilenceError(e)) return
     ElMessage.error(e?.message || '加载失败')
@@ -295,10 +341,7 @@ async function generatePaper(includeAnswers) {
       return
     }
   }
-  let generateOk = false
   state.generating = true
-  state.generateProgressPercent = 0
-  bumpGenerateProgress()
   try {
     const payload = {
       topic: form.topic.trim(),
@@ -314,29 +357,25 @@ async function generatePaper(includeAnswers) {
       })
       payload.typeCounts = tc
     }
-    const { data } = await api.post('/practice/papers/generate', payload, { timeout: 300_000 })
-    if (data.code !== 0) throw new Error(data.message || '生成失败')
-    stopGenerateProgressTick()
-    state.generateProgressPercent = 100
-    generateOk = true
-    ElMessage.success('试卷生成成功')
-    const prevTab = state.paperListTab
-    state.paperListTab = includeAnswers ? 'study' : 'exam'
-    if (prevTab === state.paperListTab) {
-      await loadPapers({ reset: true })
+    const { data } = await api.post('/practice/papers/generate', payload)
+    if (data.code !== 0) throw new Error(data.message || '提交失败')
+    const paperId = data.data?.paperId
+    if (paperId != null) {
+      pendingPaperIds.value.add(Number(paperId))
+      syncPendingSet()
+      invalidatePaperCache(includeAnswers ? 'study' : 'exam')
     }
-    setTimeout(() => {
-      state.generateProgressPercent = 0
-    }, 550)
+    if (data.data?.status === 'queued') {
+      ElMessage.success('试卷已进入生成队列，预计3-5分钟完成。')
+    } else {
+      ElMessage.success(data.data?.message || '试卷已进入生成队列，预计3-5分钟完成。')
+    }
+    await loadPapers({ reset: true })
   } catch (e) {
     if (shouldSilenceError(e)) return
-    ElMessage.error(e?.message || '生成失败')
+    ElMessage.error(e?.message || '提交失败')
   } finally {
-    stopGenerateProgressTick()
     state.generating = false
-    if (!generateOk) {
-      state.generateProgressPercent = 0
-    }
   }
 }
 
@@ -439,6 +478,7 @@ async function deletePaper(item) {
       state.detailVisible = false
       state.detail = null
     }
+    invalidatePaperCache(state.paperListTab)
     await loadPapers({ reset: true })
   } catch (e) {
     if (shouldSilenceError(e)) return
@@ -457,17 +497,116 @@ async function downloadPaper(item) {
   }
 }
 
+const practiceRoomRef = ref(null)
+const showHelpCoach = ref(true)
+let helpCoachTimer = null
+
+function removeHelpCoachListeners() {
+  const el = practiceRoomRef.value
+  if (!el) return
+  el.removeEventListener('click', onHelpCoachActivity, true)
+  el.removeEventListener('focusin', onHelpCoachActivity, true)
+  el.removeEventListener('scroll', onHelpCoachActivity, true)
+  window.removeEventListener('scroll', onHelpCoachActivity, true)
+}
+
+function dismissHelpCoach() {
+  if (!showHelpCoach.value) return
+  showHelpCoach.value = false
+  if (helpCoachTimer !== null) {
+    clearTimeout(helpCoachTimer)
+    helpCoachTimer = null
+  }
+  removeHelpCoachListeners()
+}
+
+function onHelpCoachActivity(e) {
+  if (e?.target?.closest?.('.help-coach')) return
+  dismissHelpCoach()
+}
+
+function setupHelpCoachListeners() {
+  const el = practiceRoomRef.value
+  if (!el) return
+  el.addEventListener('click', onHelpCoachActivity, true)
+  el.addEventListener('focusin', onHelpCoachActivity, true)
+  el.addEventListener('scroll', onHelpCoachActivity, true)
+  window.addEventListener('scroll', onHelpCoachActivity, true)
+}
+
+function scheduleHelpCoach() {
+  showHelpCoach.value = true
+  if (helpCoachTimer !== null) clearTimeout(helpCoachTimer)
+  helpCoachTimer = setTimeout(dismissHelpCoach, 5000)
+  nextTick(() => setupHelpCoachListeners())
+}
+
 onMounted(async () => {
+  connectPracticePaperWs(onExamPaperWs)
   await loadPapers({ reset: true })
+  scheduleHelpCoach()
 })
+
+onUnmounted(() => {
+  dismissHelpCoach()
+  disconnectPracticePaperWs(onExamPaperWs)
+})
+
+const PRACTICE_HELP_HTML = `
+<div class="darkroom-msgbox-body">
+  <p><strong>第一步</strong>，先输入你需要的主题，尽量突出你想学习的技术栈（例如：Java多线程，Redis，Agent）；</p>
+  <p><strong>第二步</strong>，选择你需要的题目数量，题目难度，题目类型即可；</p>
+  <p><strong>第三步</strong>，点击你需要的试卷类型，带答案的适合当作知识点学习，不带答案的适合现场测试一下；</p>
+  <p><strong>最后</strong>，点击生成试卷等待 3-5 分钟即可。</p>
+</div>
+`
+
+function onHelpChipClick() {
+  dismissHelpCoach()
+  openPracticeHelp()
+}
+
+function openPracticeHelp() {
+  dismissHelpCoach()
+  ElMessageBox.alert(PRACTICE_HELP_HTML, '使用帮助', {
+    customClass: 'darkroom-msgbox',
+    dangerouslyUseHTMLString: true,
+    confirmButtonText: '我知道了',
+    showClose: false,
+  })
+}
 </script>
 
 <template>
-  <div class="page practice-room">
+  <div ref="practiceRoomRef" class="page practice-room">
     <section class="paper-card rise-in panel">
       <div class="head head-with-link">
         <div>
-          <h2>AI练习室</h2>
+          <div class="head-title-row">
+            <h2>AI练习室</h2>
+            <div class="help-chip-wrap" :class="{ 'help-chip-wrap--coach': showHelpCoach }">
+              <button
+                type="button"
+                class="help-chip"
+                :class="{ 'help-chip--spotlight': showHelpCoach }"
+                @click="onHelpChipClick"
+              >
+                使用帮助
+              </button>
+              <Transition name="help-coach">
+                <div
+                  v-if="showHelpCoach"
+                  class="help-coach"
+                  role="status"
+                  aria-live="polite"
+                  @click.stop="onHelpChipClick"
+                >
+                  <span class="help-coach__arrow" aria-hidden="true" />
+                  <span class="help-coach__text">点我查看使用说明哦~</span>
+                </div>
+              </Transition>
+            </div>
+          </div>
           <p>
             由大模型按主题与题型直接出题（不依赖知识库检索）。「我的试卷」下用页签切换：仅题目（闭卷作答与判卷）与题目+参考答案（研读）各自独立列表；生成成功后会自动切到对应页签。
           </p>
@@ -524,12 +663,7 @@ onMounted(async () => {
               <h4>闭卷自测</h4>
               <p class="mode-desc">仅题目；可作答、判卷并写入错题本。</p>
             </div>
-            <el-button
-              type="primary"
-              :loading="state.generating"
-              :disabled="state.generating"
-              @click="generatePaper(false)"
-            >
+            <el-button type="primary" :loading="state.generating" @click="generatePaper(false)">
               生成闭卷卷
             </el-button>
           </div>
@@ -538,20 +672,14 @@ onMounted(async () => {
               <h4>知识点研读</h4>
               <p class="mode-desc">题目 + 参考答案；适合当讲义阅读，不提供闭卷判卷。</p>
             </div>
-            <el-button :loading="state.generating" :disabled="state.generating" @click="generatePaper(true)">
+            <el-button :loading="state.generating" @click="generatePaper(true)">
               生成研读卷
             </el-button>
           </div>
         </div>
-        <div v-if="state.generating || state.generateProgressPercent > 0" class="generate-progress-wrap">
-          <el-progress
-            :percentage="Math.min(100, Math.round(Number(state.generateProgressPercent)))"
-            :stroke-width="10"
-            striped
-            striped-flow
-            :duration="12"
-          />
-        </div>
+        <p v-if="hasPendingGeneration" class="generate-pending-hint" role="status">
+          试卷生成中，预计 3–5 分钟完成；可切换页签查看其他卷，完成后会自动刷新列表。
+        </p>
       </el-form>
     </section>
 
@@ -568,7 +696,7 @@ onMounted(async () => {
         <template v-if="state.paperListTab === 'exam'">闭卷卷：可预览作答、提交判卷并写入错题本。</template>
         <template v-else>研读卷：含开放题参考答案，适合当讲义阅读，不提供闭卷判卷。</template>
       </p>
-      <div v-loading="state.loading" class="paper-list">
+      <div v-loading="state.loading && !state.list.length" class="paper-list">
         <div v-if="state.list.length" class="paper-section paper-section--flat">
           <div v-for="paper in state.list" :key="paper.id" class="paper-item">
             <div class="meta">
@@ -598,6 +726,7 @@ onMounted(async () => {
           {{ state.paperListTab === 'exam' ? '暂无「仅题目」试卷，可用上方「生成闭卷卷」创建。' : '暂无「题目+参考答案」试卷，可用上方「生成研读卷」创建。' }}
         </div>
       </div>
+      <p v-if="state.loading && state.list.length" class="paper-list-refresh-hint" aria-live="polite">刷新中…</p>
       <div class="load-more">
         <el-button :disabled="!state.hasMore || state.loading" @click="loadPapers">加载更多</el-button>
       </div>
@@ -608,7 +737,6 @@ onMounted(async () => {
       :title="dialogPreviewTitle"
       width="min(92vw, 760px)"
       append-to-body
-      destroy-on-close
     >
       <div v-loading="state.detailLoading" class="detail-box">
         <template v-if="state.detail">
@@ -744,6 +872,130 @@ onMounted(async () => {
 .practice-room { padding-bottom: 110px; }
 .panel { margin-top: 10px; padding: 16px; }
 .head p { margin: 0; color: rgba(239, 231, 214, 0.65); }
+.head-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  margin-bottom: 4px;
+}
+
+.head-title-row h2 {
+  margin: 0;
+}
+
+.help-chip-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.help-chip-wrap--coach {
+  margin-bottom: 52px;
+}
+
+.help-coach {
+  position: absolute;
+  left: 50%;
+  top: calc(100% + 10px);
+  transform: translateX(-50%);
+  z-index: 30;
+  min-width: max(200px, 12em);
+  max-width: min(280px, 72vw);
+  padding: 14px 16px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid rgba(242, 196, 109, 0.55);
+  background: linear-gradient(165deg, rgba(242, 196, 109, 0.22), rgba(25, 179, 165, 0.12)),
+    rgba(14, 16, 22, 0.96);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.06) inset,
+    0 16px 40px rgba(0, 0, 0, 0.55),
+    0 0 32px rgba(242, 196, 109, 0.25);
+  cursor: pointer;
+  animation: help-coach-float 1.4s ease-in-out infinite;
+  white-space: nowrap;
+}
+
+.help-coach__text {
+  display: block;
+  font-family: var(--font-ui);
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  color: rgba(252, 248, 238, 0.98);
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+.help-coach__arrow {
+  position: absolute;
+  left: 50%;
+  top: -11px;
+  transform: translateX(-50%);
+  width: 0;
+  height: 0;
+  border-left: 11px solid transparent;
+  border-right: 11px solid transparent;
+  border-bottom: 12px solid rgba(242, 196, 109, 0.88);
+  filter: drop-shadow(0 -2px 4px rgba(0, 0, 0, 0.25));
+}
+
+.help-coach-enter-active,
+.help-coach-leave-active {
+  transition: opacity 0.35s var(--motion-ease), transform 0.35s var(--motion-ease);
+}
+
+.help-coach-enter-from,
+.help-coach-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(-6px) scale(0.94);
+}
+
+@keyframes help-coach-float {
+  0%,
+  100% {
+    transform: translateX(-50%) translateY(0);
+  }
+  50% {
+    transform: translateX(-50%) translateY(4px);
+  }
+}
+
+.help-chip {
+  appearance: none;
+  cursor: pointer;
+  padding: 4px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid rgba(242, 196, 109, 0.35);
+  background: rgba(242, 196, 109, 0.1);
+  color: rgba(242, 196, 109, 0.95);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  letter-spacing: 0.12em;
+  line-height: 1.4;
+  transition: background var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease),
+    box-shadow var(--motion-fast) var(--motion-ease);
+}
+
+.help-chip--spotlight {
+  border-color: rgba(242, 196, 109, 0.75);
+  background: rgba(242, 196, 109, 0.2);
+  box-shadow: 0 0 0 3px rgba(242, 196, 109, 0.2), 0 0 24px rgba(242, 196, 109, 0.35);
+  animation: help-chip-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes help-chip-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 3px rgba(242, 196, 109, 0.18), 0 0 20px rgba(242, 196, 109, 0.28);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(242, 196, 109, 0.12), 0 0 32px rgba(242, 196, 109, 0.45);
+  }
+}
+
+.help-chip:hover {
+  background: rgba(242, 196, 109, 0.18);
+  border-color: rgba(242, 196, 109, 0.5);
+}
+
 .head-with-link {
   display: flex;
   align-items: flex-start;
@@ -797,8 +1049,21 @@ onMounted(async () => {
   line-height: 1.45;
   color: var(--text-dim);
 }
-.generate-progress-wrap {
-  margin-top: 14px;
+.generate-pending-hint {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(242, 196, 109, 0.28);
+  background: rgba(242, 196, 109, 0.08);
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(242, 196, 109, 0.92);
+}
+.paper-list-refresh-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: rgba(239, 231, 214, 0.55);
+  text-align: center;
 }
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .title-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }

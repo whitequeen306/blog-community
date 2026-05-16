@@ -1,4 +1,4 @@
---校验时间窗，校验一人一单，扣减库存，投递下单消息
+-- 校验时间窗、一人一单、扣减库存；下单消息由 Java 侧投递 RabbitMQ
 local voucherId = ARGV[1]
 local userId = ARGV[2]
 local orderId = ARGV[3]
@@ -28,8 +28,4 @@ end
 
 redis.call('INCRBY', stockKey, -1)
 redis.call('SADD', userKey, userId)
-redis.call('XADD', 'stream:seckill:orders', '*',
-        'userId', userId,
-        'voucherId', voucherId,
-        'orderId', orderId)
 return 0

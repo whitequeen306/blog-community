@@ -14,6 +14,11 @@ export default defineConfig({
         target: 'http://localhost:8084',
         changeOrigin: true,
       },
+      '/ws': {
+        target: 'http://localhost:8084',
+        ws: true,
+        changeOrigin: true,
+      },
     },
   },
   resolve: {

@@ -7,7 +7,7 @@ import api, { shouldSilenceError } from '@/api'
 import FloatingSphereField from '@/components/FloatingSphereField.vue'
 
 /**
- * 首页（游客可访问）
+ * 文章流首页（游客可访问）路由：/feed
  * - 顶部分类：/api/category/list（若无则前端写死）
  * - 文章瀑布流两列：/api/article/list
  * - 下拉加载更多
@@ -231,37 +231,51 @@ function openArticle(a) {
 }
 
 .hero {
-  padding: 8px 2px 14px;
+  padding: 12px 2px 20px;
   position: relative;
+}
+
+.hero::after {
+  content: '';
+  position: absolute;
+  left: -8%;
+  right: -8%;
+  bottom: 0;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(239, 231, 214, 0.18) 40%, rgba(25, 179, 165, 0.25) 50%, rgba(239, 231, 214, 0.18) 60%, transparent);
+  opacity: 0.85;
+  pointer-events: none;
 }
 
 .kicker {
   font-family: var(--font-ui);
-  letter-spacing: 2px;
+  letter-spacing: 0.14em;
   font-size: 12px;
-  color: rgba(242, 196, 109, 0.9);
+  color: rgba(252, 244, 220, 0.94);
   display: inline-flex;
-  padding: 6px 10px;
+  padding: 7px 12px;
   border-radius: 999px;
-  background: rgba(242, 196, 109, 0.08);
-  border: 1px solid rgba(242, 196, 109, 0.28);
+  background: linear-gradient(135deg, rgba(242, 196, 109, 0.14), rgba(25, 179, 165, 0.08));
+  border: 1px solid rgba(242, 196, 109, 0.35);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
 }
 
 .hero-meta {
-  margin-top: 10px;
+  margin-top: 12px;
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 
   span {
-    padding: 4px 10px;
+    padding: 5px 11px;
     border-radius: var(--radius-pill);
-    border: 1px solid var(--line);
-    background: rgba(239, 231, 214, 0.05);
+    border: 1px solid rgba(239, 231, 214, 0.12);
+    background: rgba(12, 14, 18, 0.55);
     color: var(--text-dim);
     font-size: 12px;
     font-family: var(--font-ui);
-    letter-spacing: 0.6px;
+    letter-spacing: 0.08em;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
   }
 }
 
@@ -269,9 +283,9 @@ function openArticle(a) {
   display: flex;
   gap: 10px;
   overflow: auto;
-  padding: 12px;
+  padding: 14px;
   scrollbar-width: none;
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .cats::-webkit-scrollbar {
@@ -279,26 +293,30 @@ function openArticle(a) {
 }
 
 .chip {
-  border: 1px solid rgba(239, 231, 214, 0.16);
-  background: rgba(16, 18, 25, 0.65);
-  color: rgba(239, 231, 214, 0.78);
+  border: 1px solid rgba(239, 231, 214, 0.14);
+  background: linear-gradient(180deg, rgba(22, 24, 32, 0.75), rgba(14, 15, 20, 0.72));
+  color: rgba(239, 231, 214, 0.82);
   border-radius: 999px;
-  padding: 8px 12px;
+  padding: 9px 14px;
   cursor: pointer;
   font-family: var(--font-ui);
-  letter-spacing: 0.8px;
+  letter-spacing: 0.1em;
   white-space: nowrap;
-  transition: transform 180ms ease, background 180ms ease, border-color 180ms ease;
+  transition: transform 200ms var(--motion-ease), background 200ms var(--motion-ease), border-color 200ms var(--motion-ease),
+    box-shadow 200ms var(--motion-ease);
 
   &:hover {
-    transform: translateY(-1px);
-    background: rgba(239, 231, 214, 0.08);
+    transform: translateY(-2px);
+    border-color: rgba(239, 231, 214, 0.22);
+    background: linear-gradient(180deg, rgba(28, 30, 40, 0.88), rgba(18, 20, 26, 0.82));
+    box-shadow: 0 14px 28px rgba(0, 0, 0, 0.35);
   }
 
   &.on {
-    border-color: rgba(25, 179, 165, 0.42);
-    background: rgba(25, 179, 165, 0.12);
-    color: rgba(239, 231, 214, 0.92);
+    border-color: rgba(25, 179, 165, 0.48);
+    background: linear-gradient(180deg, rgba(25, 179, 165, 0.2), rgba(25, 179, 165, 0.08));
+    color: rgba(252, 248, 238, 0.96);
+    box-shadow: 0 0 24px rgba(25, 179, 165, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   }
 }
 
@@ -453,30 +471,32 @@ function openArticle(a) {
 }
 
 .empty {
-  padding: 26px;
+  padding: 32px 26px;
   text-align: center;
 
   h3 {
     margin: 0;
     font-family: var(--font-title);
-    font-size: 24px;
-    letter-spacing: 0.8px;
+    font-size: clamp(22px, 3vw, 28px);
+    letter-spacing: 0.08em;
+    color: rgba(252, 248, 238, 0.96);
+    text-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
   }
 
   p {
-    margin: 10px 0 0;
+    margin: 12px 0 0;
     color: var(--text-dim);
     font-family: var(--font-ui);
-    letter-spacing: 0.7px;
+    letter-spacing: 0.08em;
   }
 }
 
 .footer {
-  padding: 14px 0 4px;
+  padding: 18px 0 6px;
   text-align: center;
-  color: rgba(239, 231, 214, 0.6);
+  color: rgba(239, 231, 214, 0.55);
   font-family: var(--font-ui);
-  letter-spacing: 0.8px;
+  letter-spacing: 0.1em;
 }
 
 </style>

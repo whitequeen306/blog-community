@@ -23,7 +23,7 @@ const router = useRouter()
 const user = useUserStore()
 
 const active = computed(() => {
-  if (route.path.startsWith('/article/')) return '/'
+  if (route.path.startsWith('/article/')) return '/feed'
   if (route.path === '/practice-mistakes') return '/practice-room'
   return route.path
 })
@@ -40,7 +40,7 @@ function go(path) {
 
 <template>
   <nav class="bottom" aria-label="Bottom navigation">
-    <button class="tab" :class="{ on: active === '/' }" @click="go('/')" type="button">
+    <button class="tab" :class="{ on: active === '/feed' }" @click="go('/feed')" type="button">
       <el-icon><House /></el-icon>
       <span>首页</span>
     </button>
@@ -91,18 +91,21 @@ function go(path) {
   left: 50%;
   transform: translateX(-50%);
   bottom: var(--safe-bottom);
-  width: min(760px, calc(100vw - 20px));
-  height: 66px;
+  width: min(780px, calc(100vw - 18px));
+  height: 68px;
   display: grid;
   grid-template-columns: 1fr 1fr 90px 1fr 1fr 1fr;
   align-items: center;
   gap: 8px;
-  padding: 10px 12px;
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--line);
-  background: var(--surface-glass);
-  box-shadow: var(--shadow-elevated);
-  backdrop-filter: blur(12px);
+  padding: 10px 14px;
+  border-radius: calc(var(--radius-xl) + 2px);
+  border: 1px solid var(--rim);
+  background:
+    linear-gradient(180deg, rgba(239, 231, 214, 0.1) 0%, transparent 38%),
+    linear-gradient(165deg, rgba(22, 24, 32, 0.92) 0%, rgba(12, 14, 18, 0.88) 100%);
+  box-shadow: 0 32px 90px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(239, 231, 214, 0.06) inset, 0 -1px 0 rgba(25, 179, 165, 0.12) inset,
+    var(--glow-teal);
+  backdrop-filter: blur(16px) saturate(1.15);
   z-index: 40;
 }
 
@@ -138,9 +141,9 @@ function go(path) {
   }
 
   &.on {
-    color: var(--text);
-    background: rgba(25, 179, 165, 0.12);
-    box-shadow: inset 0 0 0 1px rgba(25, 179, 165, 0.25);
+    color: rgba(252, 248, 238, 0.96);
+    background: linear-gradient(180deg, rgba(25, 179, 165, 0.18), rgba(25, 179, 165, 0.08));
+    box-shadow: inset 0 0 0 1px rgba(25, 179, 165, 0.32), 0 8px 22px rgba(25, 179, 165, 0.12);
   }
 }
 
@@ -151,10 +154,11 @@ function go(path) {
   height: 76px;
   margin-top: -28px;
   border-radius: var(--radius-pill);
-  border: 1px solid rgba(240, 75, 58, 0.35);
-  background: radial-gradient(60px 60px at 35% 30%, rgba(240, 75, 58, 0.25), transparent 60%),
-    linear-gradient(180deg, rgba(240, 75, 58, 0.15), rgba(0, 0, 0, 0.2));
-  box-shadow: 0 26px 70px rgba(0, 0, 0, 0.62);
+  border: 1px solid rgba(242, 196, 109, 0.22);
+  background: radial-gradient(70px 70px at 32% 28%, rgba(240, 75, 58, 0.32), transparent 62%),
+    radial-gradient(48px 48px at 72% 72%, rgba(25, 179, 165, 0.18), transparent 70%),
+    linear-gradient(165deg, rgba(28, 18, 16, 0.95), rgba(10, 10, 12, 0.88));
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68), 0 0 0 1px rgba(239, 231, 214, 0.08) inset, 0 0 36px rgba(240, 75, 58, 0.15);
   cursor: pointer;
   transition: transform var(--motion-fast) var(--motion-ease), box-shadow var(--motion-fast) var(--motion-ease);
 

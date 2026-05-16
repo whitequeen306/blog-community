@@ -161,8 +161,20 @@ watch(
   <div class="page profile" @scroll.passive="onScroll">
     <header class="paper-card head rise-in" v-if="state.user">
       <div class="top">
-        <div class="av">
-          <img v-if="state.user.avatar" :src="state.user.avatar" alt="" />
+        <div class="av" :class="{ 'av-has-img': !!state.user.avatar }">
+          <el-image
+            v-if="state.user.avatar"
+            class="av-img"
+            :src="state.user.avatar"
+            :preview-src-list="[state.user.avatar]"
+            fit="cover"
+            preview-teleported
+            hide-on-click-modal
+          >
+            <template #error>
+              <div class="fallback">U</div>
+            </template>
+          </el-image>
           <div v-else class="fallback">U</div>
         </div>
         <div class="who">
@@ -233,7 +245,23 @@ watch(
 .head { padding: 16px; margin-top: 8px; }
 .top { display: grid; grid-template-columns: 78px 1fr; gap: 14px; align-items: center; }
 .av { width: 78px; height: 78px; border-radius: 26px; overflow: hidden; border: 1px solid rgba(239,231,214,.18); background: rgba(0,0,0,.18); }
-.av img { width: 100%; height: 100%; object-fit: cover; }
+.av.av-has-img {
+  cursor: zoom-in;
+}
+.av :deep(.el-image) {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.av :deep(.el-image__inner) {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.av-img {
+  width: 100%;
+  height: 100%;
+}
 .fallback { width: 100%; height: 100%; display: grid; place-items: center; font-family: var(--font-ui); color: rgba(239,231,214,.6); }
 .name-row { display: flex; gap: 10px; align-items: baseline; }
 .name { font-family: var(--font-title); font-size: 26px; }
