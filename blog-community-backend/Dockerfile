@@ -1,8 +1,9 @@
 FROM maven:3.9.9-eclipse-temurin-17 AS build
 WORKDIR /app
 COPY pom.xml .
+RUN --mount=type=cache,target=/root/.m2 mvn dependency:go-offline -DskipTests
 COPY src ./src
-RUN mvn -DskipTests package
+RUN --mount=type=cache,target=/root/.m2 mvn -DskipTests package
 
 FROM eclipse-temurin:17-jre
 WORKDIR /app
