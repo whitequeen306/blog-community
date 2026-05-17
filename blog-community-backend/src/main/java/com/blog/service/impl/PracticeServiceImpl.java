@@ -32,6 +32,8 @@ import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
@@ -110,7 +112,20 @@ public class PracticeServiceImpl implements PracticeService {
         if (dto.getTypeCounts() != null && !dto.getTypeCounts().isEmpty()) {
             typeCountsJson = JSONUtil.toJsonStr(dto.getTypeCounts());
         }
-        mqMessageSender.sendExamGenerate(new ExamGenerateMessage(paper.getId(), uid, typeCountsJson));
+        final Long paperId = paper.getId();
+        final String mqTypeCountsJson = typeCountsJson;
+        final ExamGenerateMessage examMessage = new ExamGenerateMessage(paperId, uid, mqTypeCountsJson);
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    mqMessageSender.sendExamGenerate(examMessage);
+                }
+            });
+        } else {
+            log.warn("出卷事务同步未激活，立即发送 MQ, paperId={}", paperId);
+            mqMessageSender.sendExamGenerate(examMessage);
+        }
 
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("paperId", paper.getId());
