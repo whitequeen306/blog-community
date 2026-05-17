@@ -1,0 +1,18 @@
+%%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#2d4a3e', 'primaryTextColor': '#efe7d6', 'primaryBorderColor': '#19b3a5', 'lineColor': '#19b3a5'}}}%%
+flowchart TB
+  FE["PracticeRoom.vue"] --> API["POST /api/practice/papers/generate"]
+  API --> DB["DB insert paper status=generating"]
+  DB --> MQ["RabbitMQ exam.queue"]
+  API --> HTTP["HTTP 返回 queued + paperId"]
+  HTTP --> FE2["前端 pending + 连接 WS"]
+  FE2 --> WS["/ws/practice-paper?token"]
+
+  MQ --> CON["ExamGenerateConsumer"]
+  CON --> CHK{status == generating?}
+  CHK -->|否| SKIP["幂等跳过"]
+  CHK -->|是| AG["PracticePaperAgentOrchestrator<br/>DashScope 多 Agent"]
+  AG --> OK["MinIO MD + DB success"]
+  AG --> FAIL["DB failed + WS failed"]
+  OK --> PUSH["WebSocket completed"]
+  PUSH --> FE3["刷新列表 / 提示 / 切页签"]
+  FE3 --> USE["闭卷: 作答+判卷 / 研读: 仅预览"]

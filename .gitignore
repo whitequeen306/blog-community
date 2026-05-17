@@ -13,3 +13,6 @@
 
 # Local IDE classpath dump
 blog-community-backend/cp.txt
+
+# Docker 镜像离线包（本地导入用，勿提交）
+docker-images.tar

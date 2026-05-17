@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blog 项目学习流程图</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: #0c0d10;
+      color: #efe7d6;
+      line-height: 1.5;
+    }
+    header {
+      padding: 24px 20px 8px;
+      border-bottom: 1px solid rgba(239, 231, 214, 0.12);
+    }
+    h1 { margin: 0 0 8px; font-size: 1.5rem; }
+    .hint { color: rgba(239, 231, 214, 0.65); font-size: 0.9rem; }
+    section {
+      padding: 20px;
+      border-bottom: 1px solid rgba(239, 231, 214, 0.08);
+    }
+    h2 {
+      margin: 0 0 16px;
+      font-size: 1.15rem;
+      color: rgba(25, 179, 165, 0.95);
+    }
+    .mermaid {
+      display: flex;
+      justify-content: center;
+      overflow-x: auto;
+      padding: 12px 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Blog 项目 · 三大流程图</h1>
+    <p class="hint">离线打开本页即可浏览；需要高清 PNG 请用 README 中的 draw.io 导出方式。</p>
+  </header>
+
+  <section>
+    <h2>1. 优惠券秒杀</h2>
+    <pre class="mermaid">
+flowchart TB
+  subgraph boot["应用启动"]
+    B1["SeckillServiceImpl @PostConstruct<br/>resetVoucherWindow 5分钟"]
+    B2["Redis: stock / begin / end"]
+    B1 --> B2
+  end
+  subgraph sync["同步链路 HTTP"]
+    U1["用户 Hot.vue"] --> L1["GET /api/seckill/list"]
+    L1 --> DB1["MySQL 券列表 + 已购标记"]
+    U1 --> E1["POST /api/seckill/execute"]
+    E1 --> OID["RedisIdWorker 生成 orderId"]
+    OID --> LUA["Lua seckill.lua<br/>时间窗 / 库存 / 一人一单"]
+    LUA --> DEC{返回码}
+    DEC -->|0 成功| MQ["MqMessageSender → seckill.queue"]
+    DEC -->|0| RET["HTTP 立即返回 orderId"]
+    DEC -->|1~4| ERR["库存不足 / 已购 / 超时 / 未初始化"]
+  end
+  subgraph async["异步链路 MQ"]
+    MQ --> C1["SeckillOrderConsumer"]
+    C1 --> P1["Redisson 锁 + 事务<br/>查重 → decreaseStock → insert"]
+    C1 -.->|失败重试3次| DLX["死信队列 DLX"]
+  end
+    </pre>
+  </section>
+
+  <section>
+    <h2>2. AI 练习室</h2>
+    <pre class="mermaid">
+flowchart TB
+  FE["PracticeRoom.vue"] --> API["POST /api/practice/papers/generate"]
+  API --> DB["DB insert paper status=generating"]
+  DB --> MQ["RabbitMQ exam.queue"]
+  API --> HTTP["HTTP 返回 queued + paperId"]
+  HTTP --> FE2["前端 pending + 连接 WS"]
+  FE2 --> WS["/ws/practice-paper?token"]
+  MQ --> CON["ExamGenerateConsumer"]
+  CON --> CHK{status == generating?}
+  CHK -->|否| SKIP["幂等跳过"]
+  CHK -->|是| AG["PracticePaperAgentOrchestrator<br/>DashScope 多 Agent"]
+  AG --> OK["MinIO MD + DB success"]
+  AG --> FAIL["DB failed + WS failed"]
+  OK --> PUSH["WebSocket completed"]
+  PUSH --> FE3["刷新列表 / 提示 / 切页签"]
+  FE3 --> USE["闭卷: 作答+判卷 / 研读: 仅预览"]
+    </pre>
+  </section>
+
+  <section>
+    <h2>3. RAG 文档助教</h2>
+    <pre class="mermaid">
+flowchart TB
+  subgraph ingest["A. 文档入库"]
+    UP["上传 UTF-8 .md"] --> API1["POST /api/assistant/documents"]
+    API1 --> MINIO["MinIO"]
+    API1 --> CHUNK["MarkdownChunker"]
+    CHUNK --> EMB["DashScope Embedding"]
+    EMB --> STORE["MySQL chunks + Milvus 向量"]
+    STORE --> READY["status = ready"]
+  end
+  subgraph chat["B. 多轮问答"]
+    Q["POST /api/assistant/query"] --> AGENT["AssistantRagChatService<br/>ReactAgent + 会话历史"]
+    AGENT --> TOOL{调用 searchKnowledgeBase?}
+    TOOL -->|是| RAG["AssistantRagQueryService"]
+    RAG --> V["Milvus 粗召回"]
+    RAG --> L["词面排序"]
+    V --> RRF["RRF 融合"]
+    L --> RRF
+    RRF --> RR["DashScope Rerank"]
+    RR --> CTX["摘录 → Agent"]
+    TOOL -->|否| ANS["直接回答"]
+    CTX --> ANS
+    ANS --> OUT["返回答案 + sessionId"]
+  end
+  ISO["按 userId 隔离仅本人文档"] -.-> RAG
+    </pre>
+  </section>
+
+  <script type="module">
+    import mermaid from 'https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs'
+    mermaid.initialize({
+      startOnLoad: true,
+      theme: 'dark',
+      themeVariables: {
+        primaryColor: '#2d4a3e',
+        primaryTextColor: '#efe7d6',
+        primaryBorderColor: '#19b3a5',
+        lineColor: '#19b3a5',
+        background: '#0c0d10',
+      },
+    })
+  </script>
+</body>
+</html>

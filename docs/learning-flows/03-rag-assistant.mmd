@@ -1,0 +1,27 @@
+%%{init: {'theme': 'dark', 'themeVariables': { 'primaryColor': '#2d4a3e', 'primaryTextColor': '#efe7d6', 'primaryBorderColor': '#19b3a5', 'lineColor': '#19b3a5'}}}%%
+flowchart TB
+  subgraph ingest["A. 文档入库"]
+    UP["上传 UTF-8 .md"] --> API1["POST /api/assistant/documents"]
+    API1 --> MINIO["MinIO"]
+    API1 --> CHUNK["MarkdownChunker"]
+    CHUNK --> EMB["DashScope Embedding"]
+    EMB --> STORE["MySQL chunks + Milvus 向量"]
+    STORE --> READY["status = ready"]
+  end
+
+  subgraph chat["B. 多轮问答"]
+    Q["POST /api/assistant/query"] --> AGENT["AssistantRagChatService<br/>ReactAgent + 会话历史"]
+    AGENT --> TOOL{调用 searchKnowledgeBase?}
+    TOOL -->|是| RAG["AssistantRagQueryService"]
+    RAG --> V["Milvus 粗召回"]
+    RAG --> L["词面排序"]
+    V --> RRF["RRF 融合"]
+    L --> RRF
+    RRF --> RR["DashScope Rerank"]
+    RR --> CTX["摘录 → Agent"]
+    TOOL -->|否| ANS["直接回答"]
+    CTX --> ANS
+    ANS --> OUT["返回答案 + sessionId"]
+  end
+
+  ISO["按 userId 隔离仅本人文档"] -.-> RAG
