@@ -1,5 +1,6 @@
 package com.blog.mq.consumer;
 
+import com.blog.config.PracticePaperGenerateExecutorConfig;
 import com.blog.config.RabbitMQConfig;
 import com.blog.mq.dto.ExamGenerateMessage;
 import com.blog.service.PracticeService;
@@ -15,7 +16,9 @@ public class ExamGenerateConsumer {
 
     private final PracticeService practiceService;
 
-    @RabbitListener(queues = RabbitMQConfig.EXAM_QUEUE, containerFactory = "rabbitListenerContainerFactory")
+    @RabbitListener(
+            queues = RabbitMQConfig.EXAM_QUEUE,
+            containerFactory = PracticePaperGenerateExecutorConfig.EXAM_LISTENER_CONTAINER_FACTORY)
     public void onMessage(ExamGenerateMessage payload) {
         log.info("收到 AI 出卷消息, paperId={}, userId={}", payload.getPaperId(), payload.getUserId());
         boolean processed = practiceService.processPaperGeneration(payload);

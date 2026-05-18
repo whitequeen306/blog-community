@@ -87,6 +87,18 @@ minio:
 
 # Milvus：其余检索参数在 RagMilvusProperties / RagRetrievalProperties 的 Java 默认值中，可用 APP_RAG_* 环境变量覆盖。
 app:
+  practice:
+    # AI 出卷并行：线程池 + exam 队列消费者（core/max 建议 ≤ DashScope 并发配额）
+    generate-pool:
+      core-size: ${PRACTICE_GENERATE_POOL_CORE:3}
+      max-size: ${PRACTICE_GENERATE_POOL_MAX:6}
+      queue-capacity: ${PRACTICE_GENERATE_POOL_QUEUE:32}
+      keep-alive-seconds: ${PRACTICE_GENERATE_POOL_KEEP_ALIVE:120}
+      thread-name-prefix: practice-generate-
+    web-search:
+      enabled: ${PRACTICE_WEB_SEARCH_ENABLED:true}
+      model: ${AI_MODEL_PRACTICE_SEARCH:qwen-plus}
+      timeout-seconds: ${PRACTICE_WEB_SEARCH_TIMEOUT:90}
   rag:
     milvus:
       enabled: ${MILVUS_ENABLED:true}

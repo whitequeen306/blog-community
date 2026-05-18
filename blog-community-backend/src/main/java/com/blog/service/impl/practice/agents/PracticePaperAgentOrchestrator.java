@@ -10,6 +10,7 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.ParallelAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.SequentialAgent;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import com.blog.constants.PracticeConstants;
+import com.blog.service.impl.practice.tools.PracticeWebSearchTools;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -26,6 +27,10 @@ import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.
 import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.AGENT_PAPER_REVIEWER;
 import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.AGENT_SCENARIO_SPECIALIST;
 import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.AGENT_SHORT_SPECIALIST;
+import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.WEB_SEARCH_CHOICE;
+import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.WEB_SEARCH_REVIEWER;
+import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.WEB_SEARCH_SCENARIO;
+import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.WEB_SEARCH_SHORT;
 import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.MERGED_DRAFT_KEY;
 import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.SEQUENTIAL_PIPELINE_NAME;
 import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.OUT_CHOICE;
@@ -42,9 +47,14 @@ import static com.blog.service.impl.practice.agents.PracticePaperAgentConstants.
 public class PracticePaperAgentOrchestrator {
 
     private final ChatModel chatModel;
+    private final PracticeWebSearchTools practiceWebSearchTools;
 
-    public PracticePaperAgentOrchestrator(@Qualifier("dashScopeChatModel") ChatModel chatModel) {
+    public PracticePaperAgentOrchestrator(
+            @Qualifier("dashScopeChatModel") ChatModel chatModel,
+            PracticeWebSearchTools practiceWebSearchTools
+    ) {
         this.chatModel = chatModel;
+        this.practiceWebSearchTools = practiceWebSearchTools;
     }
 
     /** 占位 user 文案；主题与配额由各节点 instruction 拼装。 */
@@ -57,6 +67,7 @@ public class PracticePaperAgentOrchestrator {
             - 风格：技术面试最常见、中高出现频率的知识点。
             - 优先：工程里「经常被问到」「选型与权衡」「线上常见坑」「常见问题排查」「组件正确使用姿势」。
             - 弱化：与工作/面试脱节的 trivia、极低频 JDK/寄存器/OS 边角。
+            - 联网：涉及时效、面试题、八股、新特性时，必须调用工具 **webSearch**（DashScope 联网检索），禁止凭记忆臆造。
             """;
 
     /**
@@ -248,12 +259,14 @@ public class PracticePaperAgentOrchestrator {
                 【选项】四项，逐项分别以 **A.**、**B.**、**C.**、**D.** 开头。
                 【答案规则】%s
                 【输出】唯一 JSON：顶层仅含 questions 数组；questions 长度为 %d；禁止 Markdown、代码围栏、前言或后语。
-                """.formatted(topic, difficultyLabel, count, answerClause, count);
+                %s
+                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_CHOICE);
         return ReactAgent.builder()
                 .name(AGENT_CHOICE_SPECIALIST)
                 .model(chatModel)
                 .description("选择题专家-qwen-plus(默认)")
                 .instruction(instruction)
+                .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_CHOICE)
                 .enableLogging(true)
                 .build();
@@ -271,13 +284,15 @@ public class PracticePaperAgentOrchestrator {
                 【禁止】任何形式的 options / A.-D. 选项；题干里也不要出现显性「选一项」话术。
                 【答案规则】%s
                 【输出】唯一 JSON，顶层仅含 questions 数组，元素数量为 %d；禁止 Markdown。
-                """.formatted(topic, difficultyLabel, count, answerClause, count);
+                %s
+                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_SCENARIO);
         return ReactAgent.builder()
                 .name(AGENT_SCENARIO_SPECIALIST)
                 .model(chatModel)
                 .chatOptions(qwen3MaxOpts())
                 .description("情景-qwen3-max")
                 .instruction(instruction)
+                .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_SCENARIO)
                 .enableLogging(true)
                 .build();
@@ -293,13 +308,15 @@ public class PracticePaperAgentOrchestrator {
                 【任务】主题「%s」，观感难度：%s；恰好 **%d** 道 type = **short**。
                 不要使用 options；问法贴近真实口述面试。%s
                 【输出】唯一 JSON，顶层仅含 questions，数组长度为 %d。禁止 Markdown。
-                """.formatted(topic, difficultyLabel, count, answerClause, count);
+                %s
+                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_SHORT);
         return ReactAgent.builder()
                 .name(AGENT_SHORT_SPECIALIST)
                 .model(chatModel)
                 .chatOptions(qwen3MaxOpts())
                 .description("简答-qwen3-max")
                 .instruction(instruction)
+                .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_SHORT)
                 .enableLogging(true)
                 .build();
@@ -403,7 +420,8 @@ public class PracticePaperAgentOrchestrator {
                 
                 【主题约束】题干需围绕主题「%s」或与其中强关联的高级面试考点；剔除明显偏题或过深冷门 trivia。
                 【输出】只输出终审 JSON：顶层仅含 questions，无任何多余文字或 Markdown。
-                """.formatted(safeTopicPreview, quotas.trim(), totalQuestions, choiceAuditBullet, answerClauseReview, safeTopicPreview);
+                %s
+                """.formatted(safeTopicPreview, quotas.trim(), totalQuestions, choiceAuditBullet, answerClauseReview, safeTopicPreview, WEB_SEARCH_REVIEWER);
 
         return ReactAgent.builder()
                 .name(AGENT_PAPER_REVIEWER)
@@ -411,6 +429,7 @@ public class PracticePaperAgentOrchestrator {
                 .chatOptions(qwen3MaxOpts())
                 .description("终审-qwen3-max")
                 .instruction(instruction)
+                .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_FINAL)
                 .includeContents(true)
                 .enableLogging(true)

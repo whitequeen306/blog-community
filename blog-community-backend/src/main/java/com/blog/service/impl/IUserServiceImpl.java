@@ -74,11 +74,30 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
      */
     @Override
     public Result<Object> sendCode(CodeDTO dto) {
-       String phone = dto.getPhone() == null ? "" : dto.getPhone();
-       String codeKey=CODE_KEY + phone;
-         String code= RandomUtil.randomNumbers (6);
-       stringRedisTemplate.opsForValue ().set (codeKey, Objects.requireNonNull(code),1, TimeUnit.MINUTES);
-       log.info ("验证码是：{}",code);
+        String phone = dto.getPhone() == null ? "" : dto.getPhone().trim();
+        if (phone.isEmpty()) {
+            return Result.fail("请输入手机号");
+        }
+        String minuteKey = "login:code:rate:min:" + phone;
+        Long minuteCount = stringRedisTemplate.opsForValue().increment(minuteKey);
+        if (minuteCount != null && minuteCount == 1L) {
+            stringRedisTemplate.expire(minuteKey, Duration.ofMinutes(1));
+        }
+        if (minuteCount != null && minuteCount > 1L) {
+            return Result.fail("发送过于频繁，请 1 分钟后再试");
+        }
+        String dayKey = "login:code:rate:day:" + phone;
+        Long dayCount = stringRedisTemplate.opsForValue().increment(dayKey);
+        if (dayCount != null && dayCount == 1L) {
+            stringRedisTemplate.expire(dayKey, Duration.ofDays(1));
+        }
+        if (dayCount != null && dayCount > 20L) {
+            return Result.fail("今日验证码发送次数已达上限");
+        }
+        String codeKey = CODE_KEY + phone;
+        String code = RandomUtil.randomNumbers(6);
+        stringRedisTemplate.opsForValue().set(codeKey, Objects.requireNonNull(code), 1, TimeUnit.MINUTES);
+        log.debug("验证码已生成 phone={}（生产环境勿调高日志级别）", phone);
         return Result.ok("验证码已发送");
     }
 

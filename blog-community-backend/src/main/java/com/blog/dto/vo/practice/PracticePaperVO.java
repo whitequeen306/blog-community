@@ -16,7 +16,10 @@ public class PracticePaperVO {
     private Boolean includeAnswers;
     /** 是否已提交过判卷（有归档记录） */
     private Boolean graded;
+    /** 内部状态码：generating / success / failed */
     private String status;
+    /** 中文展示：生成中 / 已完成 / 失败 */
+    private String statusLabel;
     private Long fileId;
     private LocalDateTime createTime;
 }

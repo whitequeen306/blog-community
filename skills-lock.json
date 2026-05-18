@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "skills": {
+    "prompt-optimizer": {
+      "source": "chujianyun/skills",
+      "sourceType": "github",
+      "skillPath": "skills/prompt-optimizer/SKILL.md",
+      "computedHash": "8854459691d4a1cbdb3de41e9b61a611c1a28b63374131bfb9de66bb8636458f"
+    },
+    "webapp-testing": {
+      "source": "anthropics/skills",
+      "sourceType": "github",
+      "skillPath": "skills/webapp-testing/SKILL.md",
+      "computedHash": "3f14af7f5690695209c22fbf8c8d133769a86d64892602c09bb13f135e14e857"
+    }
+  }
+}

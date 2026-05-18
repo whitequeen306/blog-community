@@ -43,8 +43,10 @@ public class PracticePaperWebSocketNotifier {
                                  Long paperId,
                                  String status,
                                  Boolean includeAnswers,
-                                 String errorMessage) {
-        PracticePaperWsPayload payload = PracticePaperWsPayload.ready(paperId, status, includeAnswers, errorMessage);
+                                 String errorMessage,
+                                 String topic) {
+        PracticePaperWsPayload payload = PracticePaperWsPayload.ready(
+                paperId, status, includeAnswers, errorMessage, topic);
         String json = JSONUtil.toJsonStr(payload);
         Set<WebSocketSession> sessions = sessionsByUser.get(userId);
         if (sessions == null || sessions.isEmpty()) {

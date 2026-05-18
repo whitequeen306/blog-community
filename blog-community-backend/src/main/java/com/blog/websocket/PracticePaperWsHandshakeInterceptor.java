@@ -30,6 +30,9 @@ public class PracticePaperWsHandshakeInterceptor implements HandshakeInterceptor
                 return false;
             }
             Object loginId = StpUtil.getLoginIdByToken(token);
+            if (loginId == null && !token.regionMatches(true, 0, "Bearer ", 0, 7)) {
+                loginId = StpUtil.getLoginIdByToken("Bearer " + token);
+            }
             if (loginId == null) {
                 log.warn("WebSocket 握手失败：token 无效");
                 return false;

@@ -30,11 +30,13 @@ import com.blog.service.impl.practice.agents.PracticePaperAgentOrchestrator;
 import com.blog.websocket.PracticePaperWebSocketNotifier;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -56,6 +58,9 @@ public class PracticeServiceImpl implements PracticeService {
     private final PracticePaperAgentOrchestrator paperAgentOrchestrator;
     private final MqMessageSender mqMessageSender;
     private final PracticePaperWebSocketNotifier webSocketNotifier;
+    private final StringRedisTemplate stringRedisTemplate;
+
+    private static final int PRACTICE_GENERATE_MAX_PER_HOUR = 8;
 
     public PracticeServiceImpl(
             PracticePaperMapper practicePaperMapper,
@@ -64,7 +69,8 @@ public class PracticeServiceImpl implements PracticeService {
             FileService fileService,
             PracticePaperAgentOrchestrator paperAgentOrchestrator,
             MqMessageSender mqMessageSender,
-            PracticePaperWebSocketNotifier webSocketNotifier
+            PracticePaperWebSocketNotifier webSocketNotifier,
+            StringRedisTemplate stringRedisTemplate
     ) {
         this.practicePaperMapper = practicePaperMapper;
         this.practiceGradeRecordMapper = practiceGradeRecordMapper;
@@ -73,12 +79,16 @@ public class PracticeServiceImpl implements PracticeService {
         this.paperAgentOrchestrator = paperAgentOrchestrator;
         this.mqMessageSender = mqMessageSender;
         this.webSocketNotifier = webSocketNotifier;
+        this.stringRedisTemplate = stringRedisTemplate;
     }
 
     @Override
     @Transactional
     public Result<Object> generatePaper(PracticePaperGenerateDTO dto) {
         Long uid = StpUtil.getLoginIdAsLong();
+        if (!checkPracticeGenerateRate(uid)) {
+            return Result.fail("出题过于频繁，请稍后再试（每小时最多 " + PRACTICE_GENERATE_MAX_PER_HOUR + " 次）");
+        }
         String topic = StrUtil.blankToDefault(dto.getTopic(), "").trim();
         if (StrUtil.isBlank(topic)) return Result.error(400, "请输入出题主题");
         String difficulty = normalizeDifficulty(dto.getDifficulty());
@@ -130,6 +140,7 @@ public class PracticeServiceImpl implements PracticeService {
         Map<String, Object> data = new LinkedHashMap<>();
         data.put("paperId", paper.getId());
         data.put("status", PracticeConstants.PAPER_STATUS_QUEUED);
+        data.put("statusLabel", PracticeConstants.paperStatusLabel(PracticeConstants.PAPER_STATUS_QUEUED));
         data.put("includeAnswers", includeAnswers);
         data.put("message", PracticeConstants.PAPER_QUEUE_MESSAGE);
         return Result.ok(data);
@@ -161,7 +172,7 @@ public class PracticeServiceImpl implements PracticeService {
         } catch (IllegalArgumentException ex) {
             markPaperFailed(paper, ex.getMessage());
             webSocketNotifier.notifyPaperReady(uid, paperId, PracticeConstants.PAPER_STATUS_FAILED,
-                    includeAnswers, ex.getMessage());
+                    includeAnswers, ex.getMessage(), topic);
             return true;
         }
 
@@ -181,12 +192,12 @@ public class PracticeServiceImpl implements PracticeService {
 
             log.info("AI 出卷完成, paperId={}, userId={}", paperId, uid);
             webSocketNotifier.notifyPaperReady(uid, paperId, PracticeConstants.PAPER_WS_STATUS_COMPLETED,
-                    includeAnswers, null);
+                    includeAnswers, null, topic);
         } catch (Exception e) {
             log.warn("AI 出卷失败, paperId={}, reason={}", paperId, e.getMessage());
             markPaperFailed(paper, StrUtil.blankToDefault(e.getMessage(), "出题失败"));
             webSocketNotifier.notifyPaperReady(uid, paperId, PracticeConstants.PAPER_STATUS_FAILED,
-                    includeAnswers, paper.getErrorMessage());
+                    includeAnswers, paper.getErrorMessage(), topic);
         }
         return true;
     }
@@ -196,6 +207,18 @@ public class PracticeServiceImpl implements PracticeService {
         paper.setErrorMessage(StrUtil.sub(StrUtil.blankToDefault(message, "出题失败"), 0, 500));
         paper.setUpdateTime(LocalDateTime.now());
         practicePaperMapper.updateById(paper);
+    }
+
+    private boolean checkPracticeGenerateRate(Long userId) {
+        if (userId == null) {
+            return false;
+        }
+        String key = "practice:generate:rate:" + userId;
+        Long n = stringRedisTemplate.opsForValue().increment(key);
+        if (n != null && n == 1L) {
+            stringRedisTemplate.expire(key, Duration.ofHours(1));
+        }
+        return n != null && n <= PRACTICE_GENERATE_MAX_PER_HOUR;
     }
 
     private Map<String, Integer> resolveTypeTargetsFromJson(
@@ -244,6 +267,7 @@ public class PracticeServiceImpl implements PracticeService {
         vo.setQuestionCount(paper.getQuestionCount());
         vo.setQuestionTypes(parseTypeList(paper.getQuestionTypes()));
         vo.setStatus(paper.getStatus());
+        vo.setStatusLabel(PracticeConstants.paperStatusLabel(paper.getStatus()));
         vo.setFileId(paper.getFileId());
         vo.setErrorMessage(paper.getErrorMessage());
         vo.setCreateTime(paper.getCreateTime());
@@ -722,6 +746,7 @@ public class PracticeServiceImpl implements PracticeService {
         vo.setQuestionCount(paper.getQuestionCount());
         vo.setQuestionTypes(parseTypeList(paper.getQuestionTypes()));
         vo.setStatus(paper.getStatus());
+        vo.setStatusLabel(PracticeConstants.paperStatusLabel(paper.getStatus()));
         vo.setFileId(paper.getFileId());
         vo.setCreateTime(paper.getCreateTime());
         vo.setIncludeAnswers(resolveIncludeAnswers(paper));

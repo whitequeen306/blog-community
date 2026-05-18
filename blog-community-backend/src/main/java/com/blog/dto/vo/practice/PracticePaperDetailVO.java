@@ -14,6 +14,7 @@ public class PracticePaperDetailVO {
     private Integer questionCount;
     private List<String> questionTypes;
     private String status;
+    private String statusLabel;
     private Long fileId;
     private String errorMessage;
     private LocalDateTime createTime;

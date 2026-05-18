@@ -17,6 +17,20 @@ public final class PracticeConstants {
 
     public static final String PAPER_QUEUE_MESSAGE = "试卷已进入生成队列，预计3-5分钟完成";
 
+    /** 库表/API 内部仍用英文 status；展示用中文标签 */
+    public static String paperStatusLabel(String status) {
+        if (status == null || status.isBlank()) {
+            return "—";
+        }
+        return switch (status) {
+            case PAPER_STATUS_GENERATING -> "生成中";
+            case PAPER_STATUS_SUCCESS, PAPER_WS_STATUS_COMPLETED -> "已完成";
+            case PAPER_STATUS_FAILED -> "失败";
+            case PAPER_STATUS_QUEUED -> "排队中";
+            default -> status;
+        };
+    }
+
     public static final String DIFFICULTY_EASY = "easy";
     public static final String DIFFICULTY_MEDIUM = "medium";
     public static final String DIFFICULTY_HARD = "hard";

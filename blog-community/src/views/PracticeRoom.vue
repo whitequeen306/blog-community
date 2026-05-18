@@ -3,7 +3,12 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import api, { shouldSilenceError } from '@/api'
-import { connectPracticePaperWs, disconnectPracticePaperWs } from '@/utils/practicePaperWs'
+import {
+  ensurePracticePaperWsConnected,
+  notifyPracticePaperReady,
+  practicePaperWsState,
+  subscribePracticePaperWs,
+} from '@/utils/practicePaperWs'
 
 const TYPE_ORDER = ['choice', 'scenario', 'short']
 
@@ -30,6 +35,15 @@ const options = {
 
 /** 已提交、后台 MQ 出卷中的 paperId */
 const pendingPaperIds = ref(new Set())
+
+/** 顶栏醒目完成提示（WebSocket 或轮询兜底） */
+const completionBanner = ref(null)
+
+/** 避免 WS + 轮询重复弹通知 */
+const notifiedPaperIds = new Set()
+
+let unsubscribePracticeWs = null
+let pendingPollTimer = null
 
 /** 各页签列表缓存，切换时先展示缓存再静默刷新，避免清空列表导致频闪 */
 const paperCache = {
@@ -119,27 +133,151 @@ const typeCountSum = computed(() =>
 
 const hasPendingGeneration = computed(() => pendingPaperIds.value.size > 0)
 
+const wsConnectedHint = computed(() => {
+  if (practicePaperWsState.value === 'connected') return '实时通知已连接'
+  if (practicePaperWsState.value === 'connecting') return '正在连接实时通知…'
+  return '实时通知未连接（将自动重试；列表也会定时刷新）'
+})
+
 function syncPendingSet() {
   pendingPaperIds.value = new Set(pendingPaperIds.value)
 }
 
-function onExamPaperWs(payload) {
-  if (payload?.type !== 'exam_paper_ready' || payload.paperId == null) return
-  pendingPaperIds.value.delete(Number(payload.paperId))
+function statusText(status, statusLabel) {
+  if (statusLabel && String(statusLabel).trim()) {
+    return String(statusLabel).trim()
+  }
+  const map = {
+    generating: '生成中',
+    success: '已完成',
+    failed: '失败',
+    queued: '排队中',
+    completed: '已完成',
+  }
+  return map[status] || status || '—'
+}
+
+function isPaperPending(paper) {
+  if (!paper?.id) return false
+  const id = Number(paper.id)
+  return pendingPaperIds.value.has(id) || paper.status === 'generating'
+}
+
+function dismissCompletionBanner() {
+  completionBanner.value = null
+}
+
+function scrollToPaperInList(paperId) {
+  nextTick(() => {
+    const el = document.querySelector(`[data-paper-id="${paperId}"]`)
+    el?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+  })
+}
+
+function handlePaperReady(payload, { notify = true } = {}) {
+  if (payload?.paperId == null) return
+  if (payload.type && payload.type !== 'exam_paper_ready') return
+  const paperId = Number(payload.paperId)
+  if (!paperId) return
+
+  pendingPaperIds.value.delete(paperId)
   syncPendingSet()
+
   const tab = payload.includeAnswers ? 'study' : 'exam'
+  const failed = payload.status === 'failed'
+  const topic = (payload.topic || '').trim() || `试卷 #${paperId}`
+
+  completionBanner.value = {
+    paperId,
+    topic,
+    failed,
+    includeAnswers: !!payload.includeAnswers,
+    errorMessage: payload.errorMessage || '',
+  }
+
   invalidatePaperCache(tab)
   if (state.paperListTab !== tab) {
     state.paperListTab = tab
   } else {
-    loadPapers({ reset: true })
+    loadPapers({ reset: true, silent: true })
   }
-  if (payload.status === 'completed') {
-    ElMessage.success('试卷已生成，请查看。')
-  } else if (payload.status === 'failed') {
-    ElMessage.error(payload.errorMessage || '出题失败')
+
+  if (notify && !notifiedPaperIds.has(paperId)) {
+    notifiedPaperIds.add(paperId)
+    notifyPracticePaperReady(
+      { ...payload, type: 'exam_paper_ready', paperId },
+      { onView: () => scrollToPaperInList(paperId) },
+    )
   }
 }
+
+function onExamPaperWs(payload) {
+  if (payload?.type !== 'exam_paper_ready' || payload.paperId == null) return
+  handlePaperReady(payload, { notify: true })
+}
+
+function mergePendingFromList(list) {
+  if (!Array.isArray(list)) return
+  for (const paper of list) {
+    if (paper?.status === 'generating' && paper.id != null) {
+      pendingPaperIds.value.add(Number(paper.id))
+    }
+  }
+  syncPendingSet()
+}
+
+function reconcilePendingFromList(list) {
+  if (!Array.isArray(list) || !pendingPaperIds.value.size) return
+  for (const paper of list) {
+    const id = Number(paper.id)
+    if (!pendingPaperIds.value.has(id)) continue
+    if (paper.status === 'success') {
+      handlePaperReady(
+        {
+          type: 'exam_paper_ready',
+          paperId: id,
+          status: 'completed',
+          includeAnswers: paper.includeAnswers,
+          topic: paper.topic,
+        },
+        { notify: true },
+      )
+    } else if (paper.status === 'failed') {
+      handlePaperReady(
+        {
+          type: 'exam_paper_ready',
+          paperId: id,
+          status: 'failed',
+          includeAnswers: paper.includeAnswers,
+          topic: paper.topic,
+          errorMessage: paper.errorMessage,
+        },
+        { notify: true },
+      )
+    }
+  }
+}
+
+function startPendingPoll() {
+  stopPendingPoll()
+  pendingPollTimer = setInterval(async () => {
+    if (!pendingPaperIds.value.size) return
+    await loadPapers({ reset: true, silent: true })
+    reconcilePendingFromList(state.list)
+  }, 25000)
+}
+
+function stopPendingPoll() {
+  if (pendingPollTimer != null) {
+    clearInterval(pendingPollTimer)
+    pendingPollTimer = null
+  }
+}
+
+watch(hasPendingGeneration, (pending) => {
+  if (pending) startPendingPoll()
+  else stopPendingPoll()
+})
 
 function evenSplitTypeCounts() {
   const types = form.questionTypes
@@ -318,6 +456,8 @@ async function loadPapers({ reset = false, silent = false } = {}) {
     state.page = Number(payload.page || page) + 1
     state.hasMore = !!payload.hasMore
     savePaperCache(state.paperListTab)
+    mergePendingFromList(state.list)
+    reconcilePendingFromList(state.list)
   } catch (e) {
     if (shouldSilenceError(e)) return
     ElMessage.error(e?.message || '加载失败')
@@ -365,10 +505,11 @@ async function generatePaper(includeAnswers) {
       syncPendingSet()
       invalidatePaperCache(includeAnswers ? 'study' : 'exam')
     }
+    const queuedHint = data.data?.statusLabel || '排队中'
     if (data.data?.status === 'queued') {
-      ElMessage.success('试卷已进入生成队列，预计3-5分钟完成。')
+      ElMessage.success(`试卷已提交（${queuedHint}），可继续生成其他试卷；预计每份 3–5 分钟完成。`)
     } else {
-      ElMessage.success(data.data?.message || '试卷已进入生成队列，预计3-5分钟完成。')
+      ElMessage.success(data.data?.message || `试卷已提交（${queuedHint}），可继续生成其他试卷。`)
     }
     await loadPapers({ reset: true })
   } catch (e) {
@@ -542,14 +683,18 @@ function scheduleHelpCoach() {
 }
 
 onMounted(async () => {
-  connectPracticePaperWs(onExamPaperWs)
+  ensurePracticePaperWsConnected()
+  unsubscribePracticeWs = subscribePracticePaperWs(onExamPaperWs)
   await loadPapers({ reset: true })
+  if (hasPendingGeneration.value) startPendingPoll()
   scheduleHelpCoach()
 })
 
 onUnmounted(() => {
   dismissHelpCoach()
-  disconnectPracticePaperWs(onExamPaperWs)
+  unsubscribePracticeWs?.()
+  unsubscribePracticeWs = null
+  stopPendingPoll()
 })
 
 const PRACTICE_HELP_HTML = `
@@ -579,6 +724,37 @@ function openPracticeHelp() {
 
 <template>
   <div ref="practiceRoomRef" class="page practice-room">
+    <Transition name="completion-banner">
+      <div
+        v-if="completionBanner"
+        class="completion-banner"
+        :class="completionBanner.failed ? 'completion-banner--fail' : 'completion-banner--ok'"
+        role="alert"
+      >
+        <div class="completion-banner__inner">
+          <strong>{{ completionBanner.failed ? '出题失败' : '试卷已生成' }}</strong>
+          <span class="completion-banner__topic notranslate" translate="no">{{ completionBanner.topic }}</span>
+          <span class="completion-banner__meta">
+            {{ completionBanner.includeAnswers ? '研读卷' : '闭卷卷' }}
+          </span>
+          <p v-if="completionBanner.failed" class="completion-banner__err">
+            {{ completionBanner.errorMessage || '请稍后重试' }}
+          </p>
+          <div class="completion-banner__actions">
+            <el-button
+              v-if="!completionBanner.failed"
+              type="primary"
+              size="small"
+              @click="scrollToPaperInList(completionBanner.paperId)"
+            >
+              定位到列表
+            </el-button>
+            <el-button size="small" text @click="dismissCompletionBanner">关闭</el-button>
+          </div>
+        </div>
+      </div>
+    </Transition>
+
     <section class="paper-card rise-in panel">
       <div class="head head-with-link">
         <div>
@@ -678,7 +854,9 @@ function openPracticeHelp() {
           </div>
         </div>
         <p v-if="hasPendingGeneration" class="generate-pending-hint" role="status">
-          试卷生成中，预计 3–5 分钟完成；可切换页签查看其他卷，完成后会自动刷新列表。
+          <span class="pending-dot" aria-hidden="true" />
+          有 {{ pendingPaperIds.size }} 份试卷生成中（可继续提交新卷，后台并行处理）；预计每份 3–5 分钟，完成后将<strong>弹窗 + 顶栏绿条</strong>提醒。
+          <span class="ws-hint">（{{ wsConnectedHint }}）</span>
         </p>
       </el-form>
     </section>
@@ -698,18 +876,25 @@ function openPracticeHelp() {
       </p>
       <div v-loading="state.loading && !state.list.length" class="paper-list">
         <div v-if="state.list.length" class="paper-section paper-section--flat">
-          <div v-for="paper in state.list" :key="paper.id" class="paper-item">
+          <div
+            v-for="paper in state.list"
+            :key="paper.id"
+            :data-paper-id="paper.id"
+            class="paper-item"
+            :class="{ 'paper-item--pending': isPaperPending(paper), 'paper-item--done': paper.status === 'success' }"
+          >
             <div class="meta">
               <div class="topic-line">
                 <span class="topic notranslate" translate="no">{{ paper.topic }}</span>
-                <span v-if="paper.graded" class="graded-pill">已判卷</span>
+                <span v-if="isPaperPending(paper)" class="pending-pill">生成中</span>
+                <span v-else-if="paper.graded" class="graded-pill">已判卷</span>
               </div>
               <div class="sub">
                 <span>{{ paper.includeAnswers ? '卷面：含参考答案' : '卷面：仅题目' }}</span>
                 <span>难度：{{ difficultyText(paper.difficulty) }}</span>
                 <span>题量：{{ paper.questionCount }}</span>
                 <span>题型：{{ typeListText(paper.questionTypes) }}</span>
-                <span>状态：{{ paper.status }}</span>
+                <span>状态：{{ statusText(paper.status, paper.statusLabel) }}</span>
               </div>
             </div>
             <div class="actions">
@@ -743,7 +928,7 @@ function openPracticeHelp() {
           <div class="detail-meta">
             <span>主题：<span class="notranslate" translate="no">{{ state.detail.topic }}</span></span>
             <span>难度：{{ difficultyText(state.detail.difficulty) }}</span>
-            <span>状态：{{ state.detail.status }}</span>
+            <span>状态：{{ statusText(state.detail.status, state.detail.statusLabel) }}</span>
             <span v-if="state.detail.includeAnswers">卷面：含参考答案</span>
             <span v-else>卷面：仅题目</span>
             <span v-if="state.detail.includeAnswers" class="study-mode-hint">研读模式 · 无作答与判卷</span>
@@ -1059,6 +1244,83 @@ function openPracticeHelp() {
   line-height: 1.5;
   color: rgba(242, 196, 109, 0.92);
 }
+.generate-pending-hint .ws-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 12px;
+  opacity: 0.85;
+}
+.pending-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 6px;
+  border-radius: 50%;
+  background: rgba(242, 196, 109, 0.95);
+  vertical-align: middle;
+  animation: pending-pulse 1.2s ease-in-out infinite;
+}
+@keyframes pending-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.85); }
+  50% { opacity: 1; transform: scale(1); }
+}
+.completion-banner {
+  margin-bottom: 12px;
+  border-radius: 14px;
+  padding: 14px 16px;
+  border: 1px solid transparent;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+}
+.completion-banner--ok {
+  border-color: rgba(25, 179, 165, 0.55);
+  background: linear-gradient(135deg, rgba(25, 179, 165, 0.22), rgba(15, 18, 22, 0.92));
+}
+.completion-banner--fail {
+  border-color: rgba(240, 75, 58, 0.5);
+  background: linear-gradient(135deg, rgba(240, 75, 58, 0.18), rgba(15, 18, 22, 0.92));
+}
+.completion-banner__inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.completion-banner__inner strong {
+  font-size: 16px;
+  color: var(--text);
+}
+.completion-banner__topic {
+  font-size: 15px;
+  color: rgba(239, 231, 214, 0.95);
+}
+.completion-banner__meta {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-dim);
+}
+.completion-banner__err {
+  width: 100%;
+  margin: 4px 0 0;
+  font-size: 13px;
+  color: rgba(255, 180, 170, 0.95);
+}
+.completion-banner__actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.completion-banner-enter-active,
+.completion-banner-leave-active {
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+.completion-banner-enter-from,
+.completion-banner-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
 .paper-list-refresh-hint {
   margin: 8px 0 0;
   font-size: 12px;
@@ -1151,7 +1413,23 @@ function openPracticeHelp() {
   color: rgba(196, 230, 226, 0.95);
   background: rgba(25, 179, 165, 0.12);
 }
+.pending-pill {
+  font-size: 12px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(242, 196, 109, 0.45);
+  color: rgba(255, 232, 180, 0.98);
+  background: rgba(242, 196, 109, 0.15);
+  animation: pending-pulse 1.2s ease-in-out infinite;
+}
 .paper-item { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; justify-content: space-between; gap: 12px; }
+.paper-item--pending {
+  border-color: rgba(242, 196, 109, 0.35);
+  background: rgba(242, 196, 109, 0.06);
+}
+.paper-item--done:not(.paper-item--pending) {
+  border-color: rgba(25, 179, 165, 0.28);
+}
 .topic { font-size: 16px; font-weight: 600; }
 .sub { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 12px; color: rgba(239, 231, 214, 0.65); font-size: 12px; }
 .actions { display: flex; gap: 8px; align-items: center; }

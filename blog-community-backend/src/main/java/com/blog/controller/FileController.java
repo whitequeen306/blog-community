@@ -4,6 +4,7 @@ import cn.dev33.satoken.stp.StpUtil;
 import com.blog.dto.FileResourceDTO;
 import com.blog.dto.Result;
 import com.blog.entity.FileResource;
+import com.blog.service.FileAccessPolicy;
 import com.blog.service.FileService;
 import jakarta.servlet.ServletOutputStream;
 import jakarta.servlet.http.HttpServletResponse;
@@ -68,6 +69,10 @@ public class FileController {
             FileResource resource = fileService.getFileById(fileId);
             if (resource == null) {
                 response.setStatus(HttpServletResponse.SC_NOT_FOUND);
+                return;
+            }
+            if (!FileAccessPolicy.canStream(resource, forceDownload)) {
+                response.setStatus(HttpServletResponse.SC_FORBIDDEN);
                 return;
             }
             if (forceDownload) {

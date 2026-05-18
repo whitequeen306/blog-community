@@ -4,6 +4,7 @@ import { ElMessage } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 
 import api, { shouldSilenceError } from '@/api'
+import { renderAssistantMarkdown } from '@/utils/assistantMarkdown'
 
 /** 避免「挂载拉列表」与「上传后刷新」并发时后者被 return 掉，导致一直显示暂无文档 */
 let docsLoadGen = 0
@@ -41,6 +42,10 @@ function scrollChatToBottom() {
     const el = chatScrollRef.value
     if (el) el.scrollTop = el.scrollHeight
   })
+}
+
+function assistantMessageHtml(content) {
+  return renderAssistantMarkdown(content)
 }
 
 async function loadDocs({ reset = false } = {}) {
@@ -300,7 +305,12 @@ onMounted(async () => {
             <div v-for="m in messages" :key="m.id" class="msg-row" :class="'msg--' + m.role">
               <div class="msg-bubble notranslate" translate="no">
                 <div class="msg-role">{{ m.role === 'user' ? '你' : m.role === 'assistant' ? '助教' : m.role }}</div>
-                <div class="msg-text">{{ m.content }}</div>
+                <div
+                  v-if="m.role === 'assistant'"
+                  class="msg-text msg-md"
+                  v-html="assistantMessageHtml(m.content)"
+                />
+                <div v-else class="msg-text">{{ m.content }}</div>
               </div>
             </div>
             <div v-if="!messages.length && !state.messagesLoading" class="chat-empty">发一条消息开始对话。</div>
@@ -536,6 +546,77 @@ onMounted(async () => {
   line-height: 1.55;
   color: rgba(239, 231, 214, 0.92);
   white-space: pre-wrap;
+}
+.msg-md {
+  white-space: normal;
+  word-break: break-word;
+}
+.msg-md :deep(p) {
+  margin: 0 0 0.65em;
+}
+.msg-md :deep(p:last-child) {
+  margin-bottom: 0;
+}
+.msg-md :deep(ol),
+.msg-md :deep(ul) {
+  margin: 0.35em 0 0.75em;
+  padding-left: 1.35em;
+}
+.msg-md :deep(li) {
+  margin: 0.25em 0;
+}
+.msg-md :deep(strong) {
+  font-weight: 600;
+  color: rgba(239, 231, 214, 0.98);
+}
+.msg-md :deep(code) {
+  font-size: 0.92em;
+  padding: 0.1em 0.35em;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(239, 231, 214, 0.12);
+}
+.msg-md :deep(pre) {
+  margin: 0.5em 0 0.75em;
+  padding: 10px 12px;
+  border-radius: 8px;
+  overflow-x: auto;
+  background: rgba(0, 0, 0, 0.4);
+  border: 1px solid var(--line);
+}
+.msg-md :deep(pre code) {
+  padding: 0;
+  border: none;
+  background: transparent;
+}
+.msg-md :deep(table) {
+  width: 100%;
+  margin: 0.5em 0 0.75em;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.msg-md :deep(th),
+.msg-md :deep(td) {
+  border: 1px solid var(--line);
+  padding: 6px 8px;
+  text-align: left;
+}
+.msg-md :deep(th) {
+  background: rgba(239, 231, 214, 0.06);
+}
+.msg-md :deep(h1),
+.msg-md :deep(h2),
+.msg-md :deep(h3),
+.msg-md :deep(h4) {
+  margin: 0.75em 0 0.4em;
+  font-size: 15px;
+  font-weight: 600;
+  color: rgba(239, 231, 214, 0.96);
+}
+.msg-md :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 0.75em 0;
 }
 .composer {
   margin-top: 12px;

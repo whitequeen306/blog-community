@@ -1,12 +1,19 @@
 <script setup>
 import { computed, nextTick, onMounted, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 
 import BottomNav from '@/components/BottomNav.vue'
 import { useUserStore } from '@/stores/user'
 import { showSiteFeedbackDisclaimerIfNeeded } from '@/utils/siteFeedbackDisclaimer'
+import {
+  disconnectPracticePaperWsCompletely,
+  ensurePracticePaperWsConnected,
+  notifyPracticePaperReady,
+  subscribePracticePaperWs,
+} from '@/utils/practicePaperWs'
 
 const route = useRoute()
+const router = useRouter()
 const user = useUserStore()
 const showBottomNav = computed(() => route.path !== '/login' && route.path !== '/')
 
@@ -16,13 +23,39 @@ function scheduleSiteFeedbackDisclaimer() {
   })
 }
 
+function onGlobalPracticePaperWs(payload) {
+  if (route.path.startsWith('/practice')) return
+  notifyPracticePaperReady(payload, {
+    onView: () => router.push('/practice'),
+  })
+}
+
+let unsubscribeWs = null
+
+function syncPracticePaperWs(loggedIn) {
+  if (loggedIn) {
+    ensurePracticePaperWsConnected()
+    if (!unsubscribeWs) {
+      unsubscribeWs = subscribePracticePaperWs(onGlobalPracticePaperWs)
+    }
+  } else {
+    unsubscribeWs?.()
+    unsubscribeWs = null
+    disconnectPracticePaperWsCompletely()
+  }
+}
+
 onMounted(() => {
-  if (user.isLogin) scheduleSiteFeedbackDisclaimer()
+  if (user.isLogin) {
+    scheduleSiteFeedbackDisclaimer()
+    syncPracticePaperWs(true)
+  }
 })
 
 watch(
   () => user.isLogin,
   (loggedIn, wasLoggedIn) => {
+    syncPracticePaperWs(loggedIn)
     if (loggedIn && !wasLoggedIn) scheduleSiteFeedbackDisclaimer()
   },
 )
