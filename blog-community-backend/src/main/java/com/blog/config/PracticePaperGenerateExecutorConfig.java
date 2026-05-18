@@ -86,7 +86,9 @@ public class PracticePaperGenerateExecutorConfig {
         SimpleRabbitListenerContainerFactory factory = new SimpleRabbitListenerContainerFactory();
         configurer.configure(factory, connectionFactory);
         factory.setMessageConverter(messageConverter);
-        factory.setAcknowledgeMode(AcknowledgeMode.MANUAL);
+        // MANUAL 要求监听器显式 ack；当前 @RabbitListener 未注入 Acknowledgment，
+        // 配合 prefetch=1 会导致 unacked 占满通道、后续出卷消息永不投递。
+        factory.setAcknowledgeMode(AcknowledgeMode.AUTO);
         factory.setDefaultRequeueRejected(false);
         factory.setTaskExecutor(practicePaperGenerateExecutor);
         factory.setConcurrentConsumers(core);

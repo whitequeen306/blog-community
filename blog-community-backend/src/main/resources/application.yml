@@ -40,7 +40,7 @@ spring:
     publisher-returns: true
     listener:
       simple:
-        acknowledge-mode: manual
+        acknowledge-mode: auto
         default-requeue-rejected: false
         retry:
           enabled: true
