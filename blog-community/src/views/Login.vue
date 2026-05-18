@@ -109,7 +109,7 @@ async function getCode() {
   try {
     const { data } = await api.post('/user/code', { phone: form.phone })
     if (data.code !== 0) throw new Error(data.message || '获取验证码失败')
-    ElMessage.success('验证码已发送，请注意查收')
+    ElMessage.success(data.message || '验证码已发送，请填写')
     startCooldown()
   } catch (e) {
     ElMessage.error(e?.message || '获取验证码失败')
@@ -186,7 +186,7 @@ async function getForgotCode() {
   try {
     const { data } = await api.post('/user/code', { phone: forgotForm.phone })
     if (data.code !== 0) throw new Error(data.message || '获取验证码失败')
-    ElMessage.success('验证码已发送，请注意查收')
+    ElMessage.success(data.message || '验证码已发送，请填写')
     startForgotCooldown()
   } catch (e) {
     ElMessage.error(e?.message || '获取验证码失败')

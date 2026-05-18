@@ -70,7 +70,7 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
     private RedisCacheClient cacheClient;
 
     /**
-     * 生成并发送验证码（不回传验证码到前端）。
+     * 生成验证码写入 Redis；未接短信，验证码打印在后端控制台（INFO）。
      */
     @Override
     public Result<Object> sendCode(CodeDTO dto) {
@@ -97,8 +97,8 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         String codeKey = CODE_KEY + phone;
         String code = RandomUtil.randomNumbers(6);
         stringRedisTemplate.opsForValue().set(codeKey, Objects.requireNonNull(code), 1, TimeUnit.MINUTES);
-        log.debug("验证码已生成 phone={}（生产环境勿调高日志级别）", phone);
-        return Result.ok("验证码已发送");
+        log.info("[login/code] 验证码 phone={} code={}（未发短信，1 分钟内有效，见控制台）", phone, code);
+        return Result.of(0, "验证码已发送，请填写", null);
     }
 
     /**

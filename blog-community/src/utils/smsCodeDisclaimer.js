@@ -23,7 +23,8 @@ function buildBody(qq) {
   const safeQq = escHtml(qq)
   return `
 <div class="darkroom-msgbox-body">
-  <p>由于本项目未上线真实验证码服务，如需体验完整项目获取验证码请联系站长 QQ：</p>
+  <p>本项目<strong>未接入真实短信</strong>。点击「发送验证码」后，请到<strong>后端运行控制台</strong>查看 6 位验证码（1 分钟内有效）。</p>
+  <p>如需协助可联系站长 QQ：</p>
   <p class="darkroom-msgbox-code" style="margin-top:8px;font-size:1.2em;">${safeQq}</p>
 </div>
 `

@@ -32,19 +32,32 @@ api.interceptors.request.use(
   (error) => Promise.reject(error),
 )
 
+function handleUnauthorized(error) {
+  error.__silenceToast = true
+  const user = useUserStore()
+  user.logout()
+  const to = router.currentRoute.value
+  const redirect = to?.fullPath && to.fullPath !== '/login' ? to.fullPath : '/feed'
+  if (router.currentRoute.value.path !== '/login') {
+    router.replace({ path: '/login', query: { redirect } })
+  }
+}
+
 api.interceptors.response.use(
-  (resp) => resp,
+  (resp) => {
+    const bodyCode = resp?.data?.code
+    if (bodyCode === 401) {
+      const err = new Error(resp?.data?.message || '未登录')
+      err.response = resp
+      handleUnauthorized(err)
+      return Promise.reject(err)
+    }
+    return resp
+  },
   async (error) => {
     const status = error?.response?.status
     if (status === 401) {
-      error.__silenceToast = true
-      const user = useUserStore()
-      user.logout()
-      const to = router.currentRoute.value
-      const redirect = to?.fullPath && to.fullPath !== '/login' ? to.fullPath : '/feed'
-      if (router.currentRoute.value.path !== '/login') {
-        router.replace({ path: '/login', query: { redirect } })
-      }
+      handleUnauthorized(error)
     }
     return Promise.reject(error)
   },
