@@ -99,7 +99,6 @@ public class AssistantRagChatService {
                     .name(ASSIST_AGENT)
                     .model(chatModel)
                     .chatOptions(DashScopeChatOptions.builder()
-                            .model("qwen-plus")
                             .temperature(0.25)
                             .maxToken(Integer.valueOf(6144))
                             .build())

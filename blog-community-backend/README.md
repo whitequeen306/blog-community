@@ -36,7 +36,9 @@ Blog Community 后端服务。
 | `MYSQL_HOST` / `MYSQL_PORT` / `MYSQL_DATABASE` / `MYSQL_USERNAME` | 可选，有默认值 |
 | `REDIS_HOST` / `REDIS_PORT` | 可选，有默认值 |
 | `AI_BASE_URL` | 可选，默认 `https://dashscope.aliyuncs.com`（勿设为 `.../compatible-mode`，与当前 DashScope Starter 路径不兼容） |
-| `AI_MODEL_PRACTICE_DEFAULT` / `AI_EMBEDDING_MODEL` / `AI_RERANK_MODEL` 等 | 可选，见 `application.yml` 中 `spring.ai.dashscope` |
+| `AI_MODEL_PRACTICE_DEFAULT` | 练习室默认模型，默认 `qwen3-max`（选择题、合并、助教对话、联网检索） |
+| `AI_MODEL_PRACTICE_PRO` | 练习室强力模型，默认 `deepseek-v4-pro`（情景/简答/终审、AI 判卷） |
+| `AI_EMBEDDING_MODEL` / `AI_RERANK_MODEL` 等 | 可选，见 `application.yml` 中 `spring.ai.dashscope` |
 | `MINIO_*` / `MILVUS_*` / `MILVUS_ENABLED` | 可选；文件与助教 RAG 依赖 MinIO；向量检索依赖 Milvus（可关闭 `MILVUS_ENABLED=false`） |
 
 - 默认端口：`8084`

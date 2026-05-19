@@ -56,7 +56,7 @@ spring:
       rerank-model: ${AI_RERANK_MODEL:gte-rerank-v2}
       chat:
         options:
-          model: ${AI_MODEL_PRACTICE_DEFAULT:qwen-plus}
+          model: ${AI_MODEL_PRACTICE_DEFAULT:qwen3-max}
           temperature: ${AI_PRACTICE_TEMP:0.35}
           max-tokens: ${AI_PRACTICE_MAX_TOKENS:8192}
 
@@ -88,6 +88,13 @@ minio:
 # Milvus：其余检索参数在 RagMilvusProperties / RagRetrievalProperties 的 Java 默认值中，可用 APP_RAG_* 环境变量覆盖。
 app:
   practice:
+    models:
+      default-model: ${AI_MODEL_PRACTICE_DEFAULT:qwen3-max}
+      pro-model: ${AI_MODEL_PRACTICE_PRO:deepseek-v4-pro}
+      pro-temperature: ${AI_PRACTICE_PRO_TEMP:0.35}
+      pro-max-tokens: ${AI_PRACTICE_PRO_MAX_TOKENS:6144}
+      grade-temperature: ${AI_PRACTICE_GRADE_TEMP:0.2}
+      grade-max-tokens: ${AI_PRACTICE_GRADE_MAX_TOKENS:8192}
     # AI 出卷并行：线程池 + exam 队列消费者（core/max 建议 ≤ DashScope 并发配额）
     generate-pool:
       core-size: ${PRACTICE_GENERATE_POOL_CORE:3}
@@ -97,7 +104,7 @@ app:
       thread-name-prefix: practice-generate-
     web-search:
       enabled: ${PRACTICE_WEB_SEARCH_ENABLED:true}
-      model: ${AI_MODEL_PRACTICE_SEARCH:qwen-plus}
+      model: ${AI_MODEL_PRACTICE_SEARCH:${AI_MODEL_PRACTICE_DEFAULT:qwen3-max}}
       timeout-seconds: ${PRACTICE_WEB_SEARCH_TIMEOUT:90}
   rag:
     milvus:

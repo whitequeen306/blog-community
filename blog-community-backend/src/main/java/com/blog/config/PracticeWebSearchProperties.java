@@ -23,7 +23,7 @@ public class PracticeWebSearchProperties {
     public String model() {
         return StrUtil.blankToDefault(
                 environment.getProperty("app.practice.web-search.model"),
-                StrUtil.blankToDefault(environment.getProperty("spring.ai.dashscope.chat.options.model"), "qwen-plus")
+                StrUtil.blankToDefault(environment.getProperty("spring.ai.dashscope.chat.options.model"), "qwen3-max")
         ).trim();
     }
 

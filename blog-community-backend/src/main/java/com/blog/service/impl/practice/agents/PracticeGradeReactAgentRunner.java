@@ -5,6 +5,7 @@ import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
 import com.alibaba.cloud.ai.graph.RunnableConfig;
 import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
+import com.blog.config.PracticeModelProperties;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.model.ChatModel;
@@ -12,7 +13,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 
 /**
- * 单 {@link ReactAgent} 判卷（qwen3-max），无 Parallel/Sequential 编排。
+ * 单 {@link ReactAgent} 判卷（强力模型，默认 deepseek-v4-pro），无 Parallel/Sequential 编排。
  */
 @Service
 @Slf4j
@@ -43,9 +44,14 @@ public class PracticeGradeReactAgentRunner {
             """;
 
     private final ChatModel chatModel;
+    private final PracticeModelProperties practiceModels;
 
-    public PracticeGradeReactAgentRunner(@Qualifier("dashScopeChatModel") ChatModel chatModel) {
+    public PracticeGradeReactAgentRunner(
+            @Qualifier("dashScopeChatModel") ChatModel chatModel,
+            PracticeModelProperties practiceModels
+    ) {
         this.chatModel = chatModel;
+        this.practiceModels = practiceModels;
     }
 
     public String runGrading(String userMessageJsonPayload) throws GraphRunnerException {
@@ -53,9 +59,9 @@ public class PracticeGradeReactAgentRunner {
                 .name(AGENT_NAME)
                 .model(chatModel)
                 .chatOptions(DashScopeChatOptions.builder()
-                        .model("qwen3-max")
-                        .temperature(Double.valueOf(0.2))
-                        .maxToken(Integer.valueOf(8192))
+                        .model(practiceModels.getProModel())
+                        .temperature(Double.valueOf(practiceModels.getGradeTemperature()))
+                        .maxToken(Integer.valueOf(practiceModels.getGradeMaxTokens()))
                         .build())
                 .instruction(GRADING_INSTRUCTION_OPEN_ONLY)
                 .enableLogging(true)

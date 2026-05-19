@@ -9,7 +9,9 @@ import com.alibaba.cloud.ai.graph.agent.ReactAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.ParallelAgent;
 import com.alibaba.cloud.ai.graph.agent.flow.agent.SequentialAgent;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
+import com.blog.config.PracticeModelProperties;
 import com.blog.constants.PracticeConstants;
+import com.blog.service.impl.practice.tools.PracticeAgentSchemas;
 import com.blog.service.impl.practice.tools.PracticeWebSearchTools;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -48,13 +50,16 @@ public class PracticePaperAgentOrchestrator {
 
     private final ChatModel chatModel;
     private final PracticeWebSearchTools practiceWebSearchTools;
+    private final PracticeModelProperties practiceModels;
 
     public PracticePaperAgentOrchestrator(
             @Qualifier("dashScopeChatModel") ChatModel chatModel,
-            PracticeWebSearchTools practiceWebSearchTools
+            PracticeWebSearchTools practiceWebSearchTools,
+            PracticeModelProperties practiceModels
     ) {
         this.chatModel = chatModel;
         this.practiceWebSearchTools = practiceWebSearchTools;
+        this.practiceModels = practiceModels;
     }
 
     /** 占位 user 文案；主题与配额由各节点 instruction 拼装。 */
@@ -68,7 +73,8 @@ public class PracticePaperAgentOrchestrator {
             - 优先：工程里「经常被问到」「选型与权衡」「线上常见坑」「常见问题排查」「组件正确使用姿势」。
             - 弱化：与工作/面试脱节的 trivia、极低频 JDK/寄存器/OS 边角。
             - 联网：涉及时效、面试题、八股、新特性时，必须调用工具 **webSearch**（DashScope 联网检索），禁止凭记忆臆造。
-            """;
+            %s
+            """.formatted(PracticeAgentSchemas.WEB_SEARCH_TOOL_USAGE_HINT.trim());
 
     /**
      * 执行多智能体流水线，返回最终 JSON 字符串（含 questions）。
@@ -98,15 +104,18 @@ public class PracticePaperAgentOrchestrator {
         List<Agent> specialists = new ArrayList<>();
         if (nChoice > 0) {
             specialists.add(buildChoiceExpert(topic, diffLabel, nChoice, includeAnswers));
-            log.info("[practice/role] 选择题专家 practice_choice_specialist 已装配，题量={}，模型=默认 dashScopeChatModel", nChoice);
+            log.info("[practice/role] 选择题专家 practice_choice_specialist 已装配，题量={}，模型={}",
+                    nChoice, practiceModels.getDefaultModel());
         }
         if (nScenario > 0) {
             specialists.add(buildScenarioExpert(topic, diffLabel, nScenario, includeAnswers));
-            log.info("[practice/role] 情景题专家 practice_scenario_specialist 已装配，题量={}，模型=qwen3-max", nScenario);
+            log.info("[practice/role] 情景题专家 practice_scenario_specialist 已装配，题量={}，模型={}",
+                    nScenario, practiceModels.getProModel());
         }
         if (nShort > 0) {
             specialists.add(buildShortExpert(topic, diffLabel, nShort, includeAnswers));
-            log.info("[practice/role] 简答题专家 practice_short_specialist 已装配，题量={}，模型=qwen3-max", nShort);
+            log.info("[practice/role] 简答题专家 practice_short_specialist 已装配，题量={}，模型={}",
+                    nShort, practiceModels.getProModel());
         }
         if (specialists.isEmpty()) {
             throw new GraphRunnerException("未选择有效题型配额");
@@ -147,7 +156,7 @@ public class PracticePaperAgentOrchestrator {
 
         SequentialAgent pipeline = SequentialAgent.builder()
                 .name(SEQUENTIAL_PIPELINE_NAME)
-                .description("分部出题 → 出卷合并(qwen-plus) → 终审(qwen3-max)")
+                .description("分部出题 → 出卷合并(" + practiceModels.getDefaultModel() + ") → 终审(" + practiceModels.getProModel() + ")")
                 .subAgents(List.of(distributionStage, assembler, reviewer))
                 .build();
 
@@ -162,7 +171,9 @@ public class PracticePaperAgentOrchestrator {
                 cfg.threadId().orElse("?")
         );
         log.info(
-                "[practice/role] 顺序链含：分部出题 → practice_paper_assembler（合并）→ practice_paper_reviewer（终审，qwen3-max）"
+                "[practice/role] 顺序链含：分部出题 → practice_paper_assembler（合并，{}）→ practice_paper_reviewer（终审，{}）",
+                practiceModels.getDefaultModel(),
+                practiceModels.getProModel()
         );
 
         Optional<OverAllState> outcome = pipeline.invoke(
@@ -260,11 +271,13 @@ public class PracticePaperAgentOrchestrator {
                 【答案规则】%s
                 【输出】唯一 JSON：顶层仅含 questions 数组；questions 长度为 %d；禁止 Markdown、代码围栏、前言或后语。
                 %s
-                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_CHOICE);
+                %s
+                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_CHOICE,
+                PracticeAgentSchemas.QUESTIONS_OUTPUT_HINT.trim());
         return ReactAgent.builder()
                 .name(AGENT_CHOICE_SPECIALIST)
                 .model(chatModel)
-                .description("选择题专家-qwen-plus(默认)")
+                .description("选择题专家-" + practiceModels.getDefaultModel())
                 .instruction(instruction)
                 .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_CHOICE)
@@ -285,12 +298,14 @@ public class PracticePaperAgentOrchestrator {
                 【答案规则】%s
                 【输出】唯一 JSON，顶层仅含 questions 数组，元素数量为 %d；禁止 Markdown。
                 %s
-                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_SCENARIO);
+                %s
+                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_SCENARIO,
+                PracticeAgentSchemas.QUESTIONS_OUTPUT_HINT.trim());
         return ReactAgent.builder()
                 .name(AGENT_SCENARIO_SPECIALIST)
                 .model(chatModel)
-                .chatOptions(qwen3MaxOpts())
-                .description("情景-qwen3-max")
+                .chatOptions(practiceProChatOptions())
+                .description("情景-" + practiceModels.getProModel())
                 .instruction(instruction)
                 .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_SCENARIO)
@@ -309,12 +324,14 @@ public class PracticePaperAgentOrchestrator {
                 不要使用 options；问法贴近真实口述面试。%s
                 【输出】唯一 JSON，顶层仅含 questions，数组长度为 %d。禁止 Markdown。
                 %s
-                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_SHORT);
+                %s
+                """.formatted(topic, difficultyLabel, count, answerClause, count, WEB_SEARCH_SHORT,
+                PracticeAgentSchemas.QUESTIONS_OUTPUT_HINT.trim());
         return ReactAgent.builder()
                 .name(AGENT_SHORT_SPECIALIST)
                 .model(chatModel)
-                .chatOptions(qwen3MaxOpts())
-                .description("简答-qwen3-max")
+                .chatOptions(practiceProChatOptions())
+                .description("简答-" + practiceModels.getProModel())
                 .instruction(instruction)
                 .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_SHORT)
@@ -361,6 +378,7 @@ public class PracticePaperAgentOrchestrator {
                 6）丢弃无 type、重复题干或明显占位无效项；不要输出 Markdown。
                 
                 【%s】
+                %s
                 """.formatted(
                 total,
                 difficultyLabel,
@@ -373,12 +391,13 @@ public class PracticePaperAgentOrchestrator {
                 missingHint,
                 orderSentence,
                 choiceMergeRule,
-                answerHint
+                answerHint,
+                PracticeAgentSchemas.QUESTIONS_OUTPUT_HINT.trim()
         );
         return ReactAgent.builder()
                 .name(AGENT_PAPER_ASSEMBLER)
                 .model(chatModel)
-                .description("出卷合并-qwen-plus默认")
+                .description("出卷合并-" + practiceModels.getDefaultModel())
                 .instruction(instruction)
                 .outputKey(MERGED_DRAFT_KEY)
                 .includeContents(true)
@@ -421,13 +440,15 @@ public class PracticePaperAgentOrchestrator {
                 【主题约束】题干需围绕主题「%s」或与其中强关联的高级面试考点；剔除明显偏题或过深冷门 trivia。
                 【输出】只输出终审 JSON：顶层仅含 questions，无任何多余文字或 Markdown。
                 %s
-                """.formatted(safeTopicPreview, quotas.trim(), totalQuestions, choiceAuditBullet, answerClauseReview, safeTopicPreview, WEB_SEARCH_REVIEWER);
+                %s
+                """.formatted(safeTopicPreview, quotas.trim(), totalQuestions, choiceAuditBullet, answerClauseReview,
+                safeTopicPreview, WEB_SEARCH_REVIEWER, PracticeAgentSchemas.QUESTIONS_OUTPUT_HINT.trim());
 
         return ReactAgent.builder()
                 .name(AGENT_PAPER_REVIEWER)
                 .model(chatModel)
-                .chatOptions(qwen3MaxOpts())
-                .description("终审-qwen3-max")
+                .chatOptions(practiceProChatOptions())
+                .description("终审-" + practiceModels.getProModel())
                 .instruction(instruction)
                 .methodTools(practiceWebSearchTools)
                 .outputKey(OUT_FINAL)
@@ -436,12 +457,12 @@ public class PracticePaperAgentOrchestrator {
                 .build();
     }
 
-    /** ReactAgent 只有 {@code .model(ChatModel)}；换模型用 DashScope 选项里的 model 字段。 */
-    private static DashScopeChatOptions qwen3MaxOpts() {
+    /** 强力档模型（情景/简答/终审）；默认档走 {@link ChatModel} 全局 options。 */
+    private DashScopeChatOptions practiceProChatOptions() {
         return DashScopeChatOptions.builder()
-                .model("qwen3-max")
-                .temperature(Double.valueOf(0.35))
-                .maxToken(Integer.valueOf(6144))
+                .model(practiceModels.getProModel())
+                .temperature(Double.valueOf(practiceModels.getProTemperature()))
+                .maxToken(Integer.valueOf(practiceModels.getProMaxTokens()))
                 .build();
     }
 

@@ -416,8 +416,9 @@ public class PracticeServiceImpl implements PracticeService {
             List<String> selectedTypes,
             boolean includeAnswers,
             Map<String, Integer> typeTargets) {
+        String defaultType = resolveDefaultQuestionType(selectedTypes);
         String content = requestPaperViaAgents(topic, difficulty, includeAnswers, typeTargets);
-        List<PracticeQuestionVO> parsed = parseQuestionPayload(content);
+        List<PracticeQuestionVO> parsed = parseQuestionPayload(content, defaultType);
         rebalanceQuestionTypes(parsed, typeTargets);
         trimExcessQuestions(parsed, count, typeTargets);
         String firstFail = describeQuestionValidationFailure(parsed, count, selectedTypes, includeAnswers, typeTargets);
@@ -426,7 +427,7 @@ public class PracticeServiceImpl implements PracticeService {
         }
         log.warn("[practice] 首次出题校验未通过，将重试 pipeline。原因: {}", firstFail);
         String retryContent = requestPaperViaAgents(topic, difficulty, includeAnswers, typeTargets);
-        List<PracticeQuestionVO> retried = parseQuestionPayload(retryContent);
+        List<PracticeQuestionVO> retried = parseQuestionPayload(retryContent, defaultType);
         rebalanceQuestionTypes(retried, typeTargets);
         trimExcessQuestions(retried, count, typeTargets);
         String retryFail = describeQuestionValidationFailure(retried, count, selectedTypes, includeAnswers, typeTargets);
@@ -541,26 +542,86 @@ public class PracticeServiceImpl implements PracticeService {
         return null;
     }
 
-    private List<PracticeQuestionVO> parseQuestionPayload(String raw) {
-        if (StrUtil.isBlank(raw)) return List.of();
+    private static String resolveDefaultQuestionType(List<String> selectedTypes) {
+        if (selectedTypes == null || selectedTypes.isEmpty()) {
+            return PracticeConstants.TYPE_SHORT;
+        }
+        return selectedTypes.get(0);
+    }
+
+    private List<PracticeQuestionVO> parseQuestionPayload(String raw, String defaultType) {
+        if (StrUtil.isBlank(raw)) {
+            return List.of();
+        }
         String json = extractJson(raw);
-        if (StrUtil.isBlank(json)) return List.of();
+        if (StrUtil.isBlank(json)) {
+            log.warn("[practice] 模型输出中未提取到 JSON 对象");
+            return List.of();
+        }
+        String fallbackType = StrUtil.blankToDefault(defaultType, PracticeConstants.TYPE_SHORT);
         try {
             JSONObject root = JSONUtil.parseObj(json);
             JSONArray arr = root.getJSONArray("questions");
-            if (arr == null) return List.of();
+            if (arr == null) {
+                log.warn("[practice] JSON 缺少 questions 数组");
+                return List.of();
+            }
             List<PracticeQuestionVO> list = new ArrayList<>();
             for (Object item : arr) {
-                JSONObject obj = JSONUtil.parseObj(item);
-                PracticeQuestionVO q = new PracticeQuestionVO();
-                applyCommonQuestionFieldsFromJson(obj, q);
-                list.add(q);
+                PracticeQuestionVO q = questionFromJsonItem(item, fallbackType);
+                if (q != null && StrUtil.isNotBlank(q.getStem())) {
+                    list.add(q);
+                }
             }
             int idx = 1;
-            for (PracticeQuestionVO q : list) q.setNo(idx++);
+            for (PracticeQuestionVO q : list) {
+                q.setNo(idx++);
+            }
+            if (list.isEmpty() && !arr.isEmpty()) {
+                log.warn("[practice] questions 有 {} 项但均未解析为合法题目（可能为裸字符串数组且 stem 为空）", arr.size());
+            }
             return list;
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            log.warn("[practice] 解析题目 JSON 失败: {}", e.getMessage());
             return List.of();
+        }
+    }
+
+    /**
+     * 兼容模型误输出 questions: ["题干1", ...]；优先按对象解析，失败时把字符串当作 stem。
+     */
+    private PracticeQuestionVO questionFromJsonItem(Object item, String defaultType) {
+        if (item == null) {
+            return null;
+        }
+        PracticeQuestionVO q = new PracticeQuestionVO();
+        if (item instanceof CharSequence) {
+            q.setType(defaultType);
+            q.setStem(item.toString().trim());
+            return q;
+        }
+        if (item instanceof JSONObject obj) {
+            applyCommonQuestionFieldsFromJson(obj, q);
+            if (StrUtil.isBlank(q.getType())) {
+                q.setType(defaultType);
+            }
+            return q;
+        }
+        try {
+            JSONObject obj = JSONUtil.parseObj(item);
+            applyCommonQuestionFieldsFromJson(obj, q);
+            if (StrUtil.isBlank(q.getType())) {
+                q.setType(defaultType);
+            }
+            return q;
+        } catch (Exception e) {
+            String asText = String.valueOf(item).trim();
+            if (StrUtil.isBlank(asText)) {
+                return null;
+            }
+            q.setType(defaultType);
+            q.setStem(asText);
+            return q;
         }
     }
 
