@@ -1,11 +1,17 @@
-/.vscode/launch.json
+/.vscode/
 .env
+.env.*
+!.env.example
+deploy/.env
 /blog-community-backend/target/
-/.cursor
 # IDE / local tooling (do not commit)
 .idea/
 .specstory/
 .cursor/
+.agents/
+.opencode/
+# Local agent transcripts / uploads (do not commit)
+uploads/
 
 # Agent / local CLI temp artifacts (do not commit)
 .tmp-*.json

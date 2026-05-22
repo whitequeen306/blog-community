@@ -1,5 +1,7 @@
 # Blog 项目总览（Frontend + Backend）
 
+开源学习/自部署用博客社区（练习室 AI 出卷、秒杀、助教 RAG 等）。部署前请阅读 [SECURITY.md](SECURITY.md)，复制 [deploy/.env.example](deploy/.env.example) 为 `deploy/.env` 并填写密钥（**勿提交 `.env`**）。
+
 本仓库包含两个主要子项目：
 
 - 前端：`blog-community`
