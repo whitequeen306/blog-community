@@ -290,17 +290,13 @@ async function openJoin() {
 }
 
 .landing-root .hero-glow,
-.landing-root .sky-mesh,
-.landing-root .showcase-card,
-.landing-root .cta-buttons {
+.landing-root .sky-mesh {
   will-change: transform, opacity;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .landing-root .hero-glow,
-  .landing-root .sky-mesh,
-  .landing-root .showcase-card,
-  .landing-root .cta-buttons {
+  .landing-root .sky-mesh {
     will-change: auto;
   }
 }
