@@ -4,6 +4,9 @@ import cn.hutool.core.util.RandomUtil;
 import cn.hutool.core.util.StrUtil;
 import cn.hutool.crypto.digest.DigestUtil;
 import cn.hutool.crypto.digest.BCrypt;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.metadata.IPage;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.blog.dto.CodeDTO;
 import com.blog.dto.ChangePasswordDTO;
@@ -32,6 +35,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import com.blog.mapper.UserMapper;
+
+import static com.blog.constants.RedisKeyConstants.ZSET_FOLLOWING;
 
 import java.time.Duration;
 import java.time.LocalDateTime;
@@ -531,39 +536,30 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
         } catch (Exception ignored) {
         }
 
-        List<Follow> all = followMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Follow>()
+        LambdaQueryWrapper<Follow> followQw = new LambdaQueryWrapper<Follow>()
                 .eq(followingMode ? Follow::getUserId : Follow::getFollowUserId, userId)
                 .eq(Follow::getIsDeleted, 0)
-                .orderByDesc(Follow::getCreateTime));
-        int total = all.size();
-        int start = (int) ((p - 1) * s);
-        int end = Math.min(total, start + (int) s);
-        if (start >= total) {
+                .orderByDesc(Follow::getCreateTime);
+        IPage<Follow> followPage = followMapper.selectPage(new Page<>(p, s), followQw);
+        long total = followPage.getTotal();
+        List<Long> ids = followPage.getRecords().stream()
+                .map(f -> followingMode ? f.getFollowUserId() : f.getUserId())
+                .filter(Objects::nonNull)
+                .toList();
+        if (ids.isEmpty()) {
             Map<String, Object> data = new HashMap<>();
             data.put("page", p);
             data.put("size", s);
             data.put("total", total);
-            data.put("hasMore", false);
+            data.put("hasMore", p * s < total);
             data.put("list", List.of());
             return Result.ok(data);
         }
 
-        List<Long> ids = all.subList(start, end).stream()
-                .map(f -> followingMode ? f.getFollowUserId() : f.getUserId())
-                .filter(Objects::nonNull)
-                .toList();
         Map<Long, User> map = new HashMap<>();
         listByIds(ids).forEach(u -> map.put(u.getId(), u));
 
-        List<Long> viewerFollowing = Collections.emptyList();
-        if (viewerId != null) {
-            viewerFollowing = followMapper.selectList(new com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper<Follow>()
-                            .eq(Follow::getUserId, viewerId)
-                            .eq(Follow::getIsDeleted, 0))
-                    .stream().map(Follow::getFollowUserId).filter(Objects::nonNull).toList();
-        }
         final Long finalViewerId = viewerId;
-        final List<Long> finalViewerFollowing = viewerFollowing;
         List<FollowUserVO> list = ids.stream().map(map::get).filter(Objects::nonNull).map(u -> {
             FollowUserVO vo = new FollowUserVO();
             vo.setUserId(u.getId());
@@ -572,7 +568,14 @@ public class IUserServiceImpl extends ServiceImpl<UserMapper, User> implements I
             vo.setIntro(StrUtil.blankToDefault(u.getIntro(), ""));
             vo.setVipStatus(Boolean.TRUE.equals(u.getVipStatus()));
             boolean isSelf = finalViewerId != null && Objects.equals(finalViewerId, u.getId());
-            vo.setFollowing(!isSelf && finalViewerFollowing.contains(u.getId()));
+            boolean following = false;
+            if (!isSelf && finalViewerId != null) {
+                following = stringRedisTemplate.opsForZSet().score(
+                        ZSET_FOLLOWING + finalViewerId,
+                        Objects.requireNonNull(u.getId().toString())
+                ) != null;
+            }
+            vo.setFollowing(following);
             return vo;
         }).toList();
 

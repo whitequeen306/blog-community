@@ -1,12 +1,17 @@
 <script setup>
+import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import { CONTACT_QQ, LANDING_SUBLINE, LANDING_TITLE } from '@/config/site'
+import { useLandingMotion } from '@/composables/useLandingMotion'
 import { useUserStore } from '@/stores/user'
 
 const router = useRouter()
 const user = useUserStore()
+const landingRoot = ref(null)
+
+useLandingMotion(landingRoot)
 
 function escapeHtml(s) {
   return String(s)
@@ -59,7 +64,7 @@ async function openJoin() {
 </script>
 
 <template>
-  <div class="landing-root">
+  <div ref="landingRoot" class="landing-root">
     <!-- 全屏氛围层 -->
     <div class="landing-sky" aria-hidden="true">
       <div class="sky-mesh" />
@@ -267,6 +272,37 @@ async function openJoin() {
   padding: 0;
   overflow-x: hidden;
   box-sizing: border-box;
+}
+
+/* GSAP 接管动效后，关闭高成本 CSS 无限动画（gsap-performance） */
+.landing-root .sky-ring,
+.landing-root .sky-beam,
+.landing-root .illus-mega-scene,
+.landing-root .agent-link--dash,
+.landing-root .agent-link--dash2,
+.landing-root .bubble-a,
+.landing-root .bubble-b,
+.landing-root .bubble-c,
+.landing-root .sky-glyphs span,
+.landing-root .btn-primary__glow,
+.landing-root .hero-title__main {
+  animation: none !important;
+}
+
+.landing-root .hero-glow,
+.landing-root .sky-mesh,
+.landing-root .showcase-card,
+.landing-root .cta-buttons {
+  will-change: transform, opacity;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-root .hero-glow,
+  .landing-root .sky-mesh,
+  .landing-root .showcase-card,
+  .landing-root .cta-buttons {
+    will-change: auto;
+  }
 }
 
 .landing-sky {

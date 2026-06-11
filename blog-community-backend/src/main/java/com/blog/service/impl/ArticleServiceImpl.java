@@ -40,6 +40,8 @@ import java.math.RoundingMode;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -47,6 +49,9 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.stream.Collectors;
+
+import org.springframework.data.redis.core.RedisCallback;
 
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_DETAIL;
 import static com.blog.constants.RedisKeyConstants.CACHE_ARTICLE_LIST;
@@ -227,13 +232,12 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
         LambdaQueryWrapper<Article> qw = new LambdaQueryWrapper<Article>()
                 .eq(Article::getIsDeleted, 0)
                 .orderByDesc(Article::getCreateTime);
+        applyListColumns(qw);
         if (categoryId != null && categoryId > 0) {
             qw.eq(Article::getCategoryId, categoryId);
         }
         IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), qw);
-        List<Article> rows = ip.getRecords();
-        List<ArticleCardVO> vos = rows.stream().map(a -> toCard(a, null)).toList();
-        enrichLikedFlagForViewer(vos, viewerId);
+        List<ArticleCardVO> vos = toCards(ip.getRecords(), viewerId);
 
         PageResult<ArticleCardVO> pr = new PageResult<>(p, s, ip.getTotal(), p * s < ip.getTotal(), vos);
         Map<String, Object> data = new HashMap<>();
@@ -272,13 +276,14 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
                 .eq(Article::getIsDeleted, 0)
                 .eq(Article::getUserId, userId)
                 .orderByDesc(Article::getCreateTime);
+        applyListColumns(qw);
         boolean isSelf = viewerId != null && Objects.equals(viewerId, userId);
         if (!(viewerVip || isSelf)) {
             qw.and(w -> w.ne(Article::getVisible, "vip")
                     .or().isNull(Article::getVisible));
         }
         IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), qw);
-        List<ArticleCardVO> vos = ip.getRecords().stream().map(a -> toCard(a, viewerId)).toList();
+        List<ArticleCardVO> vos = toCards(ip.getRecords(), viewerId);
 
         Map<String, Object> data = new HashMap<>();
         data.put("page", p);
@@ -320,12 +325,13 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
                 .eq(Article::getIsDeleted, 0)
                 .in(Article::getUserId, followIds.stream().map(Long::valueOf).toList())
                 .orderByDesc(Article::getCreateTime);
+        applyListColumns(qw);
         if (!viewerVip) {
             qw.and(w -> w.ne(Article::getVisible, "vip")
                     .or().isNull(Article::getVisible));
         }
         IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), qw);
-        List<ArticleCardVO> vos = ip.getRecords().stream().map(a -> toCard(a, uid)).toList();
+        List<ArticleCardVO> vos = toCards(ip.getRecords(), uid);
 
         Map<String, Object> data = new HashMap<>();
         data.put("page", p);
@@ -368,21 +374,28 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
         }
 
         List<Long> articleIds = records.stream().map(ArticlePurchaseRecordVO::getArticleId).filter(Objects::nonNull).toList();
-        List<Article> articles = lambdaQuery()
+        LambdaQueryWrapper<Article> purchaseQw = new LambdaQueryWrapper<Article>()
                 .in(Article::getId, articleIds)
-                .eq(Article::getIsDeleted, 0)
-                .list();
-        Map<Long, Article> articleMap = new LinkedHashMap<>();
-        articles.forEach(a -> articleMap.put(a.getId(), a));
+                .eq(Article::getIsDeleted, 0);
+        applyListColumns(purchaseQw);
+        Map<Long, Article> articleMap = articleMapper.selectList(purchaseQw).stream()
+                .collect(Collectors.toMap(Article::getId, a -> a, (a, b) -> a, LinkedHashMap::new));
 
-        List<ArticleCardVO> list = records.stream().map(record -> {
+        List<Article> orderedArticles = new ArrayList<>();
+        List<ArticlePurchaseRecordVO> validRecords = new ArrayList<>();
+        for (ArticlePurchaseRecordVO record : records) {
             Article article = articleMap.get(record.getArticleId());
-            if (article == null) return null;
-            ArticleCardVO vo = toCard(article, uid);
+            if (article == null) continue;
+            orderedArticles.add(article);
+            validRecords.add(record);
+        }
+        List<ArticleCardVO> list = toCards(orderedArticles, uid);
+        for (int i = 0; i < list.size(); i++) {
+            ArticlePurchaseRecordVO record = validRecords.get(i);
+            ArticleCardVO vo = list.get(i);
             vo.setPurchasedAt(toMillis(record.getPurchasedAt()));
             vo.setPaidAmount(record.getPayAmount() == null ? 0 : record.getPayAmount());
-            return vo;
-        }).filter(Objects::nonNull).toList();
+        }
 
         Map<String, Object> data = new HashMap<>();
         data.put("page", p);
@@ -449,19 +462,45 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
     }
 
     /**
-     * 将文章实体转换为卡片 VO。
+     * 列表查询仅取卡片所需字段，避免拉取 LONGTEXT 正文。
      */
-    private ArticleCardVO toCard(Article a, Long viewerId) {
-        User author = userMapper.selectById(a.getUserId());
-        Category cat = categoryMapper.selectById(a.getCategoryId());
-        ArticleCardVO vo = new ArticleCardVO();
-        copyBase(vo, a, author, cat);
-        if (viewerId != null) {
-            vo.setLiked(Boolean.TRUE.equals(redis.opsForSet().isMember(SET_ARTICLE_LIKED + a.getId(), Objects.requireNonNull(viewerId.toString()))));
-        } else {
+    private void applyListColumns(LambdaQueryWrapper<Article> qw) {
+        qw.select(
+                Article::getId,
+                Article::getUserId,
+                Article::getCategoryId,
+                Article::getTitle,
+                Article::getCoverUrl,
+                Article::getVisible,
+                Article::getPrice,
+                Article::getReadCount,
+                Article::getLikeCount,
+                Article::getCommentCount,
+                Article::getCreateTime
+        );
+    }
+
+    /**
+     * 批量将文章实体转换为卡片 VO，合并作者/分类查询与点赞态补充。
+     */
+    private List<ArticleCardVO> toCards(List<Article> articles, Long viewerId) {
+        if (articles == null || articles.isEmpty()) return List.of();
+        Set<Long> userIds = articles.stream().map(Article::getUserId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Set<Long> categoryIds = articles.stream().map(Article::getCategoryId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, User> userMap = userIds.isEmpty()
+                ? Map.of()
+                : userMapper.selectBatchIds(userIds).stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+        Map<Long, Category> categoryMap = categoryIds.isEmpty()
+                ? Map.of()
+                : categoryMapper.selectBatchIds(categoryIds).stream().collect(Collectors.toMap(Category::getId, c -> c, (a, b) -> a));
+        List<ArticleCardVO> vos = articles.stream().map(a -> {
+            ArticleCardVO vo = new ArticleCardVO();
+            copyBase(vo, a, userMap.get(a.getUserId()), categoryMap.get(a.getCategoryId()));
             vo.setLiked(false);
-        }
-        return vo;
+            return vo;
+        }).toList();
+        enrichLikedFlagForViewer(vos, viewerId);
+        return vos;
     }
 
     /**
@@ -470,7 +509,7 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
     private void copyBase(ArticleCardVO vo, Article a, User author, Category cat) {
         vo.setId(a.getId());
         vo.setTitle(a.getTitle());
-        vo.setIntro(makeIntro(a.getContent()));
+        vo.setIntro(introFromArticle(a));
         vo.setCoverUrl(a.getCoverUrl());
         vo.setCategoryId(a.getCategoryId());
         vo.setCategoryName(cat == null ? "" : cat.getName());
@@ -493,6 +532,17 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
     }
 
     /**
+     * 列表场景无正文时用标题生成导语。
+     */
+    private String introFromArticle(Article a) {
+        if (a == null) return "新文章";
+        if (StrUtil.isNotBlank(a.getContent())) {
+            return makeIntro(a.getContent());
+        }
+        return StrUtil.sub(StrUtil.blankToDefault(a.getTitle(), "新文章"), 0, 48);
+    }
+
+    /**
      * 从正文中提取简短导语。
      */
     private String makeIntro(String md) {
@@ -508,11 +558,13 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
     private Result<Object> listByUser(Long uid, Long page, Long size) {
         long p = page == null ? 1 : Math.max(1, page);
         long s = size == null ? 10 : Math.max(1, Math.min(30, size));
-        IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), new LambdaQueryWrapper<Article>()
+        LambdaQueryWrapper<Article> qw = new LambdaQueryWrapper<Article>()
                 .eq(Article::getIsDeleted, 0)
                 .eq(Article::getUserId, uid)
-                .orderByDesc(Article::getCreateTime));
-        List<ArticleCardVO> vos = ip.getRecords().stream().map(a -> toCard(a, uid)).toList();
+                .orderByDesc(Article::getCreateTime);
+        applyListColumns(qw);
+        IPage<Article> ip = articleMapper.selectPage(new Page<>(p, s), qw);
+        List<ArticleCardVO> vos = toCards(ip.getRecords(), uid);
 
         Map<String, Object> data = new HashMap<>();
         data.put("page", p);
@@ -528,29 +580,40 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
      */
     @SuppressWarnings("unchecked")
     private void enrichLikedFlagForViewer(Object listObj, Long viewerId) {
-        if (viewerId == null || !(listObj instanceof List<?> list)) return;
+        if (viewerId == null || !(listObj instanceof List<?> list) || list.isEmpty()) return;
         String viewer = viewerId.toString();
+        List<Long> articleIds = new ArrayList<>();
+        List<Object> targets = new ArrayList<>();
         for (Object item : list) {
+            Long articleId = null;
             if (item instanceof ArticleCardVO vo) {
-                if (vo.getId() != null) {
-                    vo.setLiked(Boolean.TRUE.equals(redis.opsForSet().isMember(
-                            SET_ARTICLE_LIKED + vo.getId(),
-                            Objects.requireNonNull(viewer)
-                    )));
-                }
-                continue;
+                articleId = vo.getId();
+            } else if (item instanceof Map<?, ?> raw) {
+                articleId = toLong(((Map<String, Object>) raw).get("id"));
             }
-            if (item instanceof Map<?, ?> raw) {
-                Map<String, Object> row = (Map<String, Object>) raw;
-                Long articleId = toLong(row.get("id"));
-                if (articleId != null) {
-                    row.put("liked", Boolean.TRUE.equals(redis.opsForSet().isMember(
-                            SET_ARTICLE_LIKED + articleId,
-                            Objects.requireNonNull(viewer)
-                    )));
-                } else {
-                    row.put("liked", false);
-                }
+            if (articleId != null) {
+                articleIds.add(articleId);
+                targets.add(item);
+            }
+        }
+        if (articleIds.isEmpty()) return;
+
+        List<Object> likedFlags = redis.executePipelined((RedisCallback<Object>) connection -> {
+            byte[] member = viewer.getBytes(StandardCharsets.UTF_8);
+            for (Long articleId : articleIds) {
+                byte[] key = (SET_ARTICLE_LIKED + articleId).getBytes(StandardCharsets.UTF_8);
+                connection.setCommands().sIsMember(key, member);
+            }
+            return null;
+        });
+
+        for (int i = 0; i < targets.size(); i++) {
+            boolean liked = i < likedFlags.size() && Boolean.TRUE.equals(likedFlags.get(i));
+            Object item = targets.get(i);
+            if (item instanceof ArticleCardVO vo) {
+                vo.setLiked(liked);
+            } else if (item instanceof Map<?, ?> raw) {
+                ((Map<String, Object>) raw).put("liked", liked);
             }
         }
     }
@@ -789,14 +852,7 @@ public class ArticleServiceImpl extends ServiceImpl<ArticleMapper,Article> imple
      * 从数据库计算用户获赞总数。
      */
     private Integer calculateTotalLikesFromDb(Long userId) {
-        return lambdaQuery()
-                .eq(Article::getUserId, userId)
-                .eq(Article::getIsDeleted, 0)
-                .list()
-                .stream()
-                .map(Article::getLikeCount)
-                .filter(v -> v != null && v > 0)
-                .mapToInt(Integer::intValue)
-                .sum();
+        Integer total = articleMapper.sumLikeCountByUserId(userId);
+        return total == null ? 0 : total;
     }
 }

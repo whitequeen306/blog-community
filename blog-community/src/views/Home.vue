@@ -137,8 +137,7 @@ function onScroll(e) {
 }
 
 onMounted(async () => {
-  await loadCategories()
-  await fetchList({ reset: true })
+  await Promise.all([loadCategories(), fetchList({ reset: true })])
 })
 
 function openArticle(a) {

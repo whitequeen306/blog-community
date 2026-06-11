@@ -134,8 +134,7 @@ function onScroll(e) {
 }
 
 onMounted(async () => {
-  await loadUser()
-  await loadArticles({ reset: true })
+  await Promise.all([loadUser(), loadArticles({ reset: true })])
 })
 
 watch(
